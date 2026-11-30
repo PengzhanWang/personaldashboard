@@ -25,6 +25,9 @@ export default defineConfig({
       },
       workbox: {
         // Cache app shell assets only; never cache /api/* in Service Worker (IndexedDB handles data).
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
       },

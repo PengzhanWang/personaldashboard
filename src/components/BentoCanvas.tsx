@@ -118,6 +118,13 @@ interface InlineEditState {
   original: string;
 }
 
+interface InlineItemEditState {
+  cardId: string;
+  itemId: string;
+  value: string;
+  original: string;
+}
+
 export function BentoCanvas({
   cards,
   boards,
@@ -126,6 +133,7 @@ export function BentoCanvas({
   onOpenWorkspace,
   onEditCard,
   onUpdateCard,
+  onUpdateItem,
   onMoveCardToBoard,
   onDuplicateCard,
   onDeleteCard,
@@ -140,6 +148,7 @@ export function BentoCanvas({
   onOpenWorkspace: (card: Row) => void;
   onEditCard: (card: Row) => void;
   onUpdateCard: (card: Row, patch: Record<string, string>) => void;
+  onUpdateItem: (item: Row, patch: Record<string, string>) => void;
   onMoveCardToBoard: (card: Row, targetBoardId: string) => void;
   onDuplicateCard: (card: Row) => void;
   onDeleteCard: (card: Row) => void;
@@ -174,8 +183,11 @@ export function BentoCanvas({
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null);
+  const [inlineItemEdit, setInlineItemEdit] = useState<InlineItemEditState | null>(null);
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const inlineItemInputRef = useRef<HTMLInputElement | null>(null);
   const inlineEditCommittedRef = useRef(false);
+  const inlineItemCommittedRef = useRef(false);
   const justEndedEditRef = useRef<string | null>(null);
   const revealTimersRef = useRef(new Map<string, number>());
   const justDraggedRef = useRef<string | null>(null);
@@ -190,6 +202,15 @@ export function BentoCanvas({
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [inlineEdit?.cardId, inlineEdit?.lineIdx]);
+
+  useEffect(() => {
+    if (!inlineItemEdit) return;
+    const el = inlineItemInputRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [inlineItemEdit?.itemId]);
 
   const [narrowScreen, setNarrowScreen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
@@ -531,6 +552,35 @@ export function BentoCanvas({
     onUpdateCard(card, { content_md: nextLines.join('\n') });
   }
 
+  function startInlineItemEdit(e: React.MouseEvent, card: Row, item: Row) {
+    e.stopPropagation();
+    const selectedText = window.getSelection()?.toString();
+    if (selectedText && selectedText.length > 0) return;
+    inlineItemCommittedRef.current = false;
+    const curTitle = item.title || '';
+    setInlineItemEdit({
+      cardId: card.id,
+      itemId: item.id,
+      value: curTitle,
+      original: curTitle,
+    });
+  }
+
+  function commitInlineItemEdit(card: Row, item: Row, cancel = false) {
+    if (inlineItemCommittedRef.current) return;
+    inlineItemCommittedRef.current = true;
+    const current = inlineItemEdit;
+    setInlineItemEdit(null);
+    justEndedEditRef.current = card.id;
+    window.setTimeout(() => {
+      if (justEndedEditRef.current === card.id) justEndedEditRef.current = null;
+    }, 180);
+    if (cancel || !current || current.itemId !== item.id) return;
+    const nextTitle = current.value.trim();
+    if (!nextTitle || nextTitle === current.original) return;
+    onUpdateItem(item, { title: nextTitle });
+  }
+
   function commitQuickInput(card: Row) {
     const val = (quickInputs[card.id] || '').trim();
     if (!val) return;
@@ -646,7 +696,7 @@ export function BentoCanvas({
                 onClick={(e) => {
                   if (justDraggedRef.current === card.id) return;
                   if (justEndedEditRef.current === card.id) return;
-                  if (inlineEdit?.cardId === card.id) return;
+                  if (inlineEdit?.cardId === card.id || inlineItemEdit?.cardId === card.id) return;
                   const selectedText = window.getSelection()?.toString().trim();
                   if (selectedText) return;
                   const t = e.target as HTMLElement;
@@ -905,19 +955,46 @@ export function BentoCanvas({
                             </div>
                             {nextItems.map((ni) => {
                               const tMeta = ITEM_TYPES.find((t) => t.id === ni.type) || ITEM_TYPES[0];
+                              const isEditingItem = inlineItemEdit?.itemId === ni.id;
                               return (
                                 <div key={ni.id} className="flex items-center gap-1.5 text-[11.5px] leading-snug">
                                   <span
                                     className="w-1 h-1 shrink-0 select-none"
                                     style={{ background: isInk ? '#ECF0F4' : tMeta.color }}
                                   />
-                                  <span
-                                    data-text-content="1"
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="truncate select-text cursor-text"
-                                  >
-                                    {ni.title || '未命名条目'}
-                                  </span>
+                                  {isEditingItem ? (
+                                    <input
+                                      ref={inlineItemInputRef}
+                                      type="text"
+                                      data-no-drag="1"
+                                      value={inlineItemEdit.value}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setInlineItemEdit((prev) => (prev ? { ...prev, value: val } : prev));
+                                      }}
+                                      onBlur={() => commitInlineItemEdit(card, ni)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          commitInlineItemEdit(card, ni);
+                                        } else if (e.key === 'Escape') {
+                                          e.preventDefault();
+                                          commitInlineItemEdit(card, ni, true);
+                                        }
+                                      }}
+                                      className="flex-1 min-w-0 bg-current/[0.06] text-[11.5px] leading-snug rounded-[2px] px-1 -mx-1 focus:outline-none ring-1 ring-[#25548A]/50"
+                                    />
+                                  ) : (
+                                    <span
+                                      data-text-content="1"
+                                      onClick={(e) => startInlineItemEdit(e, card, ni)}
+                                      title="划选可复制，单击直接编辑"
+                                      className="flex-1 min-w-0 truncate select-text cursor-text rounded-[2px] px-1 -mx-1 hover:bg-current/[0.04] transition"
+                                    >
+                                      {ni.title || '未命名条目'}
+                                    </span>
+                                  )}
                                 </div>
                               );
                             })}

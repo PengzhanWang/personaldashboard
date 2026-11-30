@@ -566,6 +566,7 @@ function CanvasShell() {
             setEditingCardId(c.id);
           }}
           onUpdateCard={(c, patch) => void upsertRow('Cards', patch, c)}
+          onUpdateItem={(it, patch) => void upsertRow('Items', patch, it)}
           onMoveCardToBoard={(c, targetId) => void handleMoveCardToBoard(c, targetId)}
           onDuplicateCard={(c) => void handleDuplicateCard(c)}
           onDeleteCard={(c) => setConfirmDeleteCard(c)}
