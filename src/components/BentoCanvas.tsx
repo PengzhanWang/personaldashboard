@@ -11,6 +11,7 @@ import {
   type LinkKind,
   type Row,
 } from '../../shared/schema';
+import { PortfolioCover } from './PortfolioCover';
 
 const GAP = 14;
 const ROW_H = 92;
@@ -519,6 +520,7 @@ export function BentoCanvas({
             const quickVal = quickInputs[card.id] || '';
             const motif = CARD_FINISHES.find((f) => f.id === (card.finish || 'default')) || CARD_FINISHES[0];
             const isInk = motif.id === 'ink';
+            const isPortfolio = layout.kind === 'portfolio';
             const isMasked = Boolean(layout.masked);
             const isRevealed = Boolean(revealedIds[card.id]);
             const isLocked = isMasked && !isRevealed;
@@ -649,6 +651,26 @@ export function BentoCanvas({
                     </div>
 
                     <div data-no-drag="1" className="flex items-center gap-1 shrink-0">
+                      {isPortfolio && !isLocked && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextLayout: CardLayout = { ...layout };
+                            if (layout.hide_amounts) delete nextLayout.hide_amounts;
+                            else nextLayout.hide_amounts = true;
+                            onUpdateCard(card, { layout_json: JSON.stringify(nextLayout) });
+                          }}
+                          title={layout.hide_amounts ? '显示持仓金额' : '隐藏持仓金额（保留百分比）'}
+                          className={`px-1.5 py-0.5 rounded-[2px] border nolan-label text-[8.5px] font-semibold cursor-pointer transition ${
+                            layout.hide_amounts
+                              ? 'border-[#D94E28] text-[#D94E28] hover:bg-[#D94E28] hover:text-white'
+                              : 'border-current/20 opacity-70 hover:opacity-100 hover:border-current'
+                          }`}
+                        >
+                          {layout.hide_amounts ? '****' : '¥'}
+                        </button>
+                      )}
                       {isMasked && (
                         <button
                           type="button"
@@ -731,6 +753,8 @@ export function BentoCanvas({
                         显示 30 秒或切页后自动重新隐藏
                       </span>
                     </div>
+                  ) : isPortfolio ? (
+                    <PortfolioCover card={card} layout={layout} boxH={box.h} isInk={isInk} />
                   ) : hasWorkspaceItems ? (
                     <div className="px-4 py-2.5 flex-1 min-h-0 flex flex-col justify-between gap-2 overflow-hidden select-none">
                       <div className="flex-1 min-h-0 overflow-hidden space-y-2">

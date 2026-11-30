@@ -5,7 +5,7 @@
  * All values are transported as strings (Sheets stores them as plain text).
  */
 
-export type TableName = 'Boards' | 'Cards' | 'Items';
+export type TableName = 'Boards' | 'Cards' | 'Items' | 'Holdings';
 
 export const SYSTEM_COLUMNS = ['id', 'created_at', 'updated_at', 'updated_by', 'version', 'deleted'] as const;
 
@@ -36,6 +36,19 @@ export const TABLE_COLUMNS: Record<TableName, readonly string[]> = {
     'note',
     'due',
     'body_md',
+  ],
+  Holdings: [
+    ...SYSTEM_COLUMNS,
+    'card_id',
+    'asset_type',
+    'symbol',
+    'name',
+    'quantity',
+    'cost_price',
+    'currency',
+    'platform',
+    'sort',
+    'note',
   ],
 };
 
@@ -111,6 +124,8 @@ export interface WorkspaceColumn {
   name: string;
 }
 
+export type PortfolioColorScheme = 'intl' | 'cn';
+
 export interface CardLayout {
   x: number;
   y: number;
@@ -120,6 +135,12 @@ export interface CardLayout {
   masked?: boolean;
   /** Kanban columns for the full-screen project workspace. The last column counts as "done" when >= 2 columns. */
   columns?: WorkspaceColumn[];
+  /** Specialized card mode ('portfolio' for investment monitor). */
+  kind?: 'portfolio';
+  /** Portfolio privacy toggle: masks monetary amounts & quantities as **** while keeping %. */
+  hide_amounts?: boolean;
+  /** Portfolio gain/loss color convention: 'intl' (up green / down red, default) or 'cn' (up red / down green). */
+  color_scheme?: PortfolioColorScheme;
 }
 
 export type ItemType = 'task' | 'link' | 'video' | 'audio' | 'doc' | 'file' | 'image';
@@ -233,10 +254,157 @@ export function parseCardLayout(raw?: string): CardLayout {
       h: Number.isFinite(parsed.h) ? Math.max(1, Math.min(8, Number(parsed.h))) : 2,
       ...(parsed.masked ? { masked: true } : {}),
       ...(columns !== undefined ? { columns } : {}),
+      ...(parsed.kind === 'portfolio' ? { kind: 'portfolio' as const } : {}),
+      ...(parsed.hide_amounts ? { hide_amounts: true } : {}),
+      ...(parsed.color_scheme === 'cn' || parsed.color_scheme === 'intl' ? { color_scheme: parsed.color_scheme } : {}),
     };
   } catch {
     return { x: 0, y: 0, w: 4, h: 2 };
   }
+}
+
+// ---- Portfolio / Investment types & helpers ----
+
+export type AssetType = 'fund' | 'gold' | 'us' | 'cn';
+export type CurrencyCode = 'CNY' | 'USD';
+
+export const ASSET_TYPES: {
+  id: AssetType;
+  label: string;
+  short: string;
+  unit: string;
+  currency: CurrencyCode;
+  color: string;
+}[] = [
+  { id: 'fund', label: '场外基金', short: 'FUND', unit: '份', currency: 'CNY', color: '#25548A' },
+  { id: 'gold', label: '黄金', short: 'GOLD', unit: '克', currency: 'CNY', color: '#C48A2C' },
+  { id: 'us', label: '美股', short: 'US', unit: '股', currency: 'USD', color: '#2A7A68' },
+  { id: 'cn', label: 'A股 / ETF', short: 'CN', unit: '股', currency: 'CNY', color: '#7C4D8B' },
+];
+
+export interface QuoteItem {
+  key: string;
+  asset_type: AssetType;
+  symbol: string;
+  name: string;
+  price: number;
+  prev_close: number;
+  change: number;
+  change_pct: number;
+  currency: CurrencyCode;
+  updated_at: string;
+  price_source?: 'live' | 'est' | 'nav';
+  ok: boolean;
+}
+
+export interface QuoteResponse {
+  quotes: Record<string, QuoteItem>;
+  fx: {
+    USD_CNY: number;
+    updated_at: string;
+  };
+  fetched_at: number;
+}
+
+export interface NavPoint {
+  date: string;
+  total_cny: number;
+  cost_cny: number;
+  pnl_cny: number;
+  by_card?: Record<string, { total_cny: number; cost_cny: number }>;
+}
+
+export interface NavHistoryResponse {
+  points: NavPoint[];
+}
+
+export function inferCurrency(assetType: AssetType): CurrencyCode {
+  return assetType === 'us' ? 'USD' : 'CNY';
+}
+
+export function normalizeHoldingSymbol(raw: string, assetType: AssetType): string {
+  const s = raw.trim();
+  if (!s) return assetType === 'gold' ? 'AU9999' : '';
+  const upper = s.toUpperCase();
+
+  if (assetType === 'gold') {
+    if (upper === 'XAU' || upper === 'XAUUSD') return 'XAU';
+    return 'AU9999';
+  }
+  if (assetType === 'fund') {
+    const m = upper.match(/(\d{6})/);
+    return m ? m[1] : upper.replace(/^(OF|F|JJ)/, '');
+  }
+  if (assetType === 'cn') {
+    const mPrefix = upper.match(/^(SH|SZ|BJ)(\d{6})$/);
+    if (mPrefix) return mPrefix[2];
+    const mSuffix = upper.match(/^(\d{6})\.(SH|SZ|BJ|SS)$/);
+    if (mSuffix) return mSuffix[1];
+    const mDigits = upper.match(/^(\d{6})$/);
+    if (mDigits) return mDigits[1];
+    return upper;
+  }
+  // US stock
+  return upper.replace(/^US/, '').replace(/\.(OQ|N|AM|US)$/, '');
+}
+
+/**
+ * Heuristic client-side symbol detector for quick add & batch paste.
+ * Ambiguous 6-digit codes can also be refined via `/api/quote?list=auto:XXXXXX`.
+ */
+export function inferAssetFromInput(raw: string): {
+  asset_type: AssetType;
+  symbol: string;
+  currency: CurrencyCode;
+  ambiguous?: boolean;
+} {
+  const trimmed = raw.trim();
+  const upper = trimmed.toUpperCase();
+
+  if (
+    !trimmed ||
+    upper === 'AU9999' ||
+    upper === 'AU99.99' ||
+    upper === 'AU' ||
+    upper === 'GOLD' ||
+    upper === 'SGE_AU9999' ||
+    trimmed.includes('黄金') ||
+    trimmed.includes('积存金')
+  ) {
+    return { asset_type: 'gold', symbol: 'AU9999', currency: 'CNY' };
+  }
+  if (upper === 'XAU' || upper === 'XAUUSD' || trimmed.includes('伦敦金')) {
+    return { asset_type: 'gold', symbol: 'XAU', currency: 'CNY' };
+  }
+
+  if (/^(SH|SZ|BJ)\d{6}$/.test(upper) || /^\d{6}\.(SH|SZ|BJ|SS)$/.test(upper)) {
+    const digits = upper.match(/(\d{6})/)![1];
+    return { asset_type: 'cn', symbol: digits, currency: 'CNY' };
+  }
+  if (/^(OF|JJ)\d{6}$/.test(upper)) {
+    const digits = upper.match(/(\d{6})/)![1];
+    return { asset_type: 'fund', symbol: digits, currency: 'CNY' };
+  }
+
+  if (/^\d{6}$/.test(upper)) {
+    // Definite A-share / on-exchange ETF prefixes
+    if (/^(60|68|300|301|510|511|512|513|515|516|517|518|56|58|159|43|83|87|920)/.test(upper)) {
+      return { asset_type: 'cn', symbol: upper, currency: 'CNY' };
+    }
+    // Definite off-exchange fund prefixes
+    if (/^(01|02|04|05|06|07|08|09|10|11|16|20|21|24|25|26|27|29|32|37|40|42|45|46|47|48|519|53|54|55|57|59|61|62|63|66|67|69|70|96)/.test(upper)) {
+      return { asset_type: 'fund', symbol: upper, currency: 'CNY' };
+    }
+    // 000xxx - 003xxx can be either SZ stock or off-exchange fund -> mark ambiguous so preview checks both
+    return { asset_type: 'fund', symbol: upper, currency: 'CNY', ambiguous: true };
+  }
+
+  // Alphabetic ticker -> US stock / ETF
+  if (/^[A-Z][A-Z0-9.\-]{0,9}$/.test(upper)) {
+    return { asset_type: 'us', symbol: normalizeHoldingSymbol(upper, 'us'), currency: 'USD' };
+  }
+
+  return { asset_type: 'fund', symbol: upper, currency: 'CNY' };
 }
 
 export function parseCardImages(raw?: string): CardImage[] {

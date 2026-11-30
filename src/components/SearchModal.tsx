@@ -4,11 +4,13 @@ import { parseCardLayout, parseCardLinks, type Row } from '../../shared/schema';
 export function SearchModal({
   boards,
   cards,
+  holdings = [],
   onSelect,
   onClose,
 }: {
   boards: Row[];
   cards: Row[];
+  holdings?: Row[];
   onSelect: (card: Row) => void;
   onClose: () => void;
 }) {
@@ -32,11 +34,15 @@ export function SearchModal({
         const linksText = parseCardLinks(c.links_json)
           .map((l) => `${l.title} ${l.url}`)
           .join(' ');
-        const hay = `${c.title || ''} ${c.tag || ''} ${c.content_md || ''} ${linksText}`.toLowerCase();
+        const holdingsText = holdings
+          .filter((h) => h.card_id === c.id)
+          .map((h) => `${h.name || ''} ${h.symbol || ''} ${h.platform || ''}`)
+          .join(' ');
+        const hay = `${c.title || ''} ${c.tag || ''} ${c.content_md || ''} ${linksText} ${holdingsText}`.toLowerCase();
         return hay.includes(q);
       })
       .slice(0, 20);
-  }, [cards, query]);
+  }, [cards, holdings, query]);
 
   return (
     <div

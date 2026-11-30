@@ -31,12 +31,13 @@
 - 字体工具类：`.nolan-display`（大写 0.22em 字距）、`.nolan-label`（0.14em）、`.nolan-title`（0.04em）。
 
 ## 4. 当前进度（截至最近提交）
-- [x] Bento 自由拖拽 / 缩放 / S-M-W-L 尺寸预设 / 多画布 / 搜索(`Ctrl+K`) / 遮挡(`Alt+B`) / WebP 图片上传
+- [x] Bento 自由拖拽 / 缩放 / 多画布 / 搜索(`Ctrl+K`) / 遮挡(`Alt+B`) / WebP 图片上传
 - [x] Dunkirk Sea-Mist + Nolan/Gotham 视觉重设计
 - [x] 账号密码卡片隐藏遮罩（`layout_json.masked`，30 秒及切页自动重隐藏，单行 `COPY` 只复制冒号后的值）
 - [x] **项目工作台 · 第 1 阶段**：`Items` 表（`schema.ts` / `gas/Code.gs` / `worker` / `store.tsx`）+ 全屏工作台 `src/components/ProjectWorkspace.tsx`（4 套列模板、列重命名/增删/排序、看板拖拽、条目 CRUD、右侧项目笔记 ⇄ 条目详情栏）
 - [x] **项目工作台 · 第 2 阶段**：Worker `POST /api/unfurl` 网页标题抓取 + `src/components/BatchAddModal.tsx`（批量粘贴链接并抓标题预览、拖入本地文件并记住按项目的本地文件夹前缀、单条添加）+ 工作台全局文件拖拽 + 列底部快加静默抓标题
 - [x] **项目工作台 · 第 3 阶段**：画布卡片封面（`src/components/BentoCanvas.tsx`：进度条、资源类型胶囊、下一条待办预览）+ 手机端勾选清单（`src/components/MobileChecklist.tsx`：按列分组竖向清单、勾选移入完成并记住 `prev_column_id`、已完成组默认折叠、点标题开链接/复制路径、顶部快加）
+- [x] **投资监控看板（基金 / 黄金 / 美股 / A股）**：`Holdings` 表（`schema.ts` / `gas/Code.gs` / `worker` / `store.tsx`）+ Worker `GET /api/quote` 实时行情与汇率 KV 缓存 + Cron 每日两次净值快照（`GET /api/nav`、`POST /api/nav/snapshot`）+ 画布卡片封面 `src/components/PortfolioCover.tsx` + 全屏投资工作台 `src/components/PortfolioWorkspace.tsx`（批量粘贴导入 `HoldingImportModal.tsx`、行内编辑数量/成本、手写 SVG 资产配置与净值曲线 `PortfolioCharts.tsx`、涨绿跌红/涨红跌绿切换、`hide_amounts` 隐藏金额开关、手机端只读持仓汇总）
 
 ## 5. 后续可选方向
 - 如果后续希望将运行数据也迁到本地（如本地 Node 服务 + SQLite，点击本地文件直接用系统默认程序打开），数据结构已按本地优先设计，可直接复用 `shared/schema.ts` 和全部前端组件。

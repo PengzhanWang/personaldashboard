@@ -4,12 +4,14 @@ export function BottomDock({
   uploading,
   onAddChecklist,
   onAddNote,
+  onAddPortfolio,
   onUploadImageCard,
   onAddLinkCard,
 }: {
   uploading: boolean;
   onAddChecklist: () => void;
   onAddNote: () => void;
+  onAddPortfolio: () => void;
   onUploadImageCard: (file: File) => void;
   onAddLinkCard: (title: string, url: string) => void;
 }) {
@@ -124,6 +126,17 @@ export function BottomDock({
           }`}
         >
           <span>关联文档 DOC</span>
+        </button>
+
+        <span className="w-px h-4 bg-[var(--hairline)]" />
+
+        <button
+          type="button"
+          onClick={onAddPortfolio}
+          className="nolan-label px-3.5 py-2 rounded-[2px] text-[10px] font-semibold text-[#0F1E30] hover:bg-[#2A7A68] hover:text-white transition flex items-center gap-1.5 cursor-pointer"
+        >
+          <span className="w-1.5 h-1.5 bg-[#2A7A68] inline-block" />
+          <span>投资 INVEST</span>
         </button>
       </div>
     </div>

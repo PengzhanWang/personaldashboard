@@ -1,6 +1,9 @@
 import type {
   MutateResponse,
   Mutation,
+  NavHistoryResponse,
+  NavPoint,
+  QuoteResponse,
   SnapshotResponse,
   UnfurlResponse,
   UploadImageRequest,
@@ -90,4 +93,22 @@ export async function apiUnfurl(urls: string[]): Promise<UnfurlResponse> {
     body: JSON.stringify({ urls }),
   });
   return parseJson<UnfurlResponse>(res);
+}
+
+export async function apiGetQuotes(list: string[], force = false): Promise<QuoteResponse> {
+  const params = new URLSearchParams();
+  params.set('list', list.join(','));
+  if (force) params.set('force', '1');
+  const res = await fetch(`/api/quote?${params.toString()}`, { headers: { 'X-LifeOS': '1' } });
+  return parseJson<QuoteResponse>(res);
+}
+
+export async function apiGetNavHistory(days = 180): Promise<NavHistoryResponse> {
+  const res = await fetch(`/api/nav?days=${days}`, { headers: { 'X-LifeOS': '1' } });
+  return parseJson<NavHistoryResponse>(res);
+}
+
+export async function apiRecordNavSnapshot(): Promise<{ point: NavPoint | null; points: NavPoint[] }> {
+  const res = await fetch('/api/nav/snapshot', { method: 'POST', headers: HEADERS });
+  return parseJson<{ point: NavPoint | null; points: NavPoint[] }>(res);
 }

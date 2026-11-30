@@ -5,6 +5,7 @@ import { BoardModal } from './components/BoardModal';
 import { BottomDock } from './components/BottomDock';
 import { CardModal, type CardDraft } from './components/CardModal';
 import { LoginView } from './components/LoginView';
+import { PortfolioWorkspace } from './components/PortfolioWorkspace';
 import { ProjectWorkspace } from './components/ProjectWorkspace';
 import { SearchModal } from './components/SearchModal';
 import { StoreProvider, useStore } from './lib/store';
@@ -38,6 +39,7 @@ function CanvasShell() {
     boards,
     cards,
     items,
+    holdings,
     syncState,
     lastSyncedAt,
     pendingCount,
@@ -173,7 +175,12 @@ function CanvasShell() {
 
   async function handleDeleteBoard(board: Row, moveCardsToBoardId: string | null) {
     const affected = cards.filter((c) => (c.board_id || 'main') === board.id);
-    const ops: { table: 'Boards' | 'Cards' | 'Items'; op: 'upsert' | 'delete'; row: Row; patch?: Record<string, string> }[] = [];
+    const ops: {
+      table: 'Boards' | 'Cards' | 'Items' | 'Holdings';
+      op: 'upsert' | 'delete';
+      row: Row;
+      patch?: Record<string, string>;
+    }[] = [];
 
     if (moveCardsToBoardId) {
       let yCursor = nextFreeY(moveCardsToBoardId);
@@ -198,6 +205,11 @@ function CanvasShell() {
       for (const it of items) {
         if (affectedCardIds.has(it.card_id)) {
           ops.push({ table: 'Items', op: 'delete', row: it });
+        }
+      }
+      for (const h of holdings) {
+        if (affectedCardIds.has(h.card_id)) {
+          ops.push({ table: 'Holdings', op: 'delete', row: h });
         }
       }
     }
@@ -270,7 +282,7 @@ function CanvasShell() {
   async function handleDuplicateCard(card: Row) {
     const layout = parseCardLayout(card.layout_json);
     const targetBoard = card.board_id || activeBoardId;
-    await upsertRow('Cards', {
+    const newCardId = await upsertRow('Cards', {
       board_id: targetBoard,
       tag: card.tag || '',
       title: `${card.title || '未命名模块'} (副本)`,
@@ -281,7 +293,52 @@ function CanvasShell() {
       links_json: card.links_json || '[]',
       sensitive: card.sensitive || 'FALSE',
     });
+    const childHoldings = holdings.filter((h) => h.card_id === card.id);
+    if (childHoldings.length > 0) {
+      await mutateBatch(
+        childHoldings.map((h) => ({
+          table: 'Holdings' as const,
+          op: 'upsert' as const,
+          patch: {
+            card_id: newCardId,
+            asset_type: h.asset_type || 'fund',
+            symbol: h.symbol || '',
+            name: h.name || '',
+            quantity: h.quantity || '0',
+            cost_price: h.cost_price || '0',
+            currency: h.currency || 'CNY',
+            platform: h.platform || '',
+            sort: h.sort || '0',
+            note: h.note || '',
+          },
+        })),
+      );
+    }
     showToast('已复制模块副本');
+  }
+
+  async function handleCreatePortfolioCard() {
+    const bId = await ensureBoardExists();
+    const newId = await upsertRow('Cards', {
+      board_id: bId,
+      tag: 'INVEST',
+      title: '投资监控',
+      finish: 'default',
+      layout_json: JSON.stringify({
+        x: 0,
+        y: nextFreeY(bId),
+        w: 6,
+        h: 3,
+        kind: 'portfolio',
+        color_scheme: 'intl',
+      }),
+      content_md: '',
+      images_json: '[]',
+      links_json: '[]',
+      sensitive: 'FALSE',
+    });
+    setWorkspaceCardId(newId);
+    showToast('已创建投资看板模块');
   }
 
   async function handleUploadImageCard(file: File) {
@@ -521,22 +578,34 @@ function CanvasShell() {
         uploading={dockUploading}
         onAddChecklist={() => openNewDraft('LIST', 'default', '- [ ] ')}
         onAddNote={() => openNewDraft('NOTE', 'warm', '')}
+        onAddPortfolio={() => void handleCreatePortfolioCard()}
         onUploadImageCard={(f) => void handleUploadImageCard(f)}
         onAddLinkCard={(t, u) => void handleAddLinkCard(t, u)}
       />
 
-      {workspaceCard && (
-        <ProjectWorkspace
-          card={workspaceCard}
-          viewMode={viewMode}
-          onClose={() => setWorkspaceCardId(null)}
-          onOpenCardSettings={(c) => {
-            setCreatingDraft(null);
-            setEditingCardId(c.id);
-          }}
-          onOpenLightbox={setLightboxSrc}
-        />
-      )}
+      {workspaceCard &&
+        (parseCardLayout(workspaceCard.layout_json).kind === 'portfolio' ? (
+          <PortfolioWorkspace
+            card={workspaceCard}
+            viewMode={viewMode}
+            onClose={() => setWorkspaceCardId(null)}
+            onOpenCardSettings={(c) => {
+              setCreatingDraft(null);
+              setEditingCardId(c.id);
+            }}
+          />
+        ) : (
+          <ProjectWorkspace
+            card={workspaceCard}
+            viewMode={viewMode}
+            onClose={() => setWorkspaceCardId(null)}
+            onOpenCardSettings={(c) => {
+              setCreatingDraft(null);
+              setEditingCardId(c.id);
+            }}
+            onOpenLightbox={setLightboxSrc}
+          />
+        ))}
 
       {editingCard && (
         <CardModal
@@ -578,6 +647,7 @@ function CanvasShell() {
         <SearchModal
           boards={sortedBoards}
           cards={cards}
+          holdings={holdings}
           onSelect={(c) => {
             setActiveBoardId(c.board_id || 'main');
             setWorkspaceCardId(c.id);
@@ -617,10 +687,12 @@ function CanvasShell() {
                   if (editingCardId === target.id) setEditingCardId(null);
                   if (workspaceCardId === target.id) setWorkspaceCardId(null);
                   const childItems = items.filter((it) => it.card_id === target.id);
-                  if (childItems.length > 0) {
+                  const childHoldings = holdings.filter((h) => h.card_id === target.id);
+                  if (childItems.length > 0 || childHoldings.length > 0) {
                     void mutateBatch([
                       { table: 'Cards', op: 'delete', row: target },
                       ...childItems.map((it) => ({ table: 'Items' as const, op: 'delete' as const, row: it })),
+                      ...childHoldings.map((h) => ({ table: 'Holdings' as const, op: 'delete' as const, row: h })),
                     ]);
                   } else {
                     void deleteRow('Cards', target);

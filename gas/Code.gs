@@ -36,6 +36,18 @@ const TABLE_COLUMNS = {
     'due',
     'body_md',
   ]),
+  Holdings: SYSTEM_COLUMNS.concat([
+    'card_id',
+    'asset_type',
+    'symbol',
+    'name',
+    'quantity',
+    'cost_price',
+    'currency',
+    'platform',
+    'sort',
+    'note',
+  ]),
 };
 
 const LOG_COLUMNS = ['ts', 'device', 'mutation_id', 'table', 'row_id', 'op', 'patch', 'old_values'];
@@ -50,6 +62,7 @@ function setupSheets() {
   const boardsSheet = ensureSheet_(ss, 'Boards', TABLE_COLUMNS.Boards);
   const cardsSheet = ensureSheet_(ss, 'Cards', TABLE_COLUMNS.Cards);
   ensureSheet_(ss, 'Items', TABLE_COLUMNS.Items);
+  ensureSheet_(ss, 'Holdings', TABLE_COLUMNS.Holdings);
   ensureSheet_(ss, '_Log', LOG_COLUMNS);
 
   // Trigger DriveApp authorization & ensure /LifeOS/Uploads exists
@@ -213,6 +226,7 @@ function buildSnapshot_() {
       Boards: readTable_(ss, 'Boards'),
       Cards: readTable_(ss, 'Cards'),
       Items: readTable_(ss, 'Items'),
+      Holdings: readTable_(ss, 'Holdings'),
     },
   };
 }

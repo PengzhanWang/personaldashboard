@@ -11,10 +11,17 @@ import {
 } from './auth';
 import { getBackend } from './backend';
 import {
+  fetchQuotesWithCache,
+  getNavHistory,
+  parseQuoteListParam,
+  recordPortfolioNavSnapshot,
+} from './quotes';
+import {
   detectItemType,
   parseCardImages,
   type ItemType,
   type Mutation,
+  type NavHistoryResponse,
   type Snapshot,
   type SnapshotResponse,
   type UnfurlResponse,
@@ -42,6 +49,22 @@ export default {
       console.error(e);
       return json({ error: (e as Error).message || 'internal error' }, { status: 502 });
     }
+  },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      (async () => {
+        try {
+          await refreshSnapshot(env);
+        } catch (e) {
+          console.error('cron snapshot refresh failed', e);
+        }
+        try {
+          await recordPortfolioNavSnapshot(env, true);
+        } catch (e) {
+          console.error('cron nav record failed', e);
+        }
+      })(),
+    );
   },
 } satisfies ExportedHandler<Env>;
 
@@ -120,6 +143,26 @@ async function handleApi(req: Request, url: URL, env: Env, ctx: ExecutionContext
       .slice(0, 20);
     const results = await Promise.all(urls.map((u) => unfurlOne(u)));
     return json({ results } satisfies UnfurlResponse);
+  }
+
+  if (path === '/api/quote' && req.method === 'GET') {
+    const rawList = url.searchParams.get('list') || '';
+    const force = url.searchParams.get('force') === '1';
+    const requested = parseQuoteListParam(rawList);
+    const res = await fetchQuotesWithCache(env, requested, force);
+    return json(res);
+  }
+
+  if (path === '/api/nav' && req.method === 'GET') {
+    const days = Math.min(365, Math.max(1, parseInt(url.searchParams.get('days') || '180', 10) || 180));
+    const points = await getNavHistory(env, days);
+    return json({ points } satisfies NavHistoryResponse);
+  }
+
+  if (path === '/api/nav/snapshot' && req.method === 'POST') {
+    const point = await recordPortfolioNavSnapshot(env, false);
+    const points = await getNavHistory(env, 180);
+    return json({ point, points });
   }
 
   return json({ error: 'not found' }, { status: 404 });
@@ -221,10 +264,11 @@ async function refreshWithLock(env: Env): Promise<void> {
 async function refreshSnapshot(env: Env): Promise<Snapshot> {
   const snap = await getBackend(env).snapshot();
   // Ensure schema shapes even before the user re-runs setupSheets
-  snap.tables ||= { Boards: [], Cards: [], Items: [] };
+  snap.tables ||= { Boards: [], Cards: [], Items: [], Holdings: [] };
   snap.tables.Boards ||= [];
   snap.tables.Cards ||= [];
   snap.tables.Items ||= [];
+  snap.tables.Holdings ||= [];
   const current = await env.KV.getWithMetadata<{ generated_at: number }>(SNAPSHOT_KEY, 'text');
   if (!current.metadata || current.metadata.generated_at < snap.generated_at) {
     await env.KV.put(SNAPSHOT_KEY, JSON.stringify(snap), { metadata: { generated_at: snap.generated_at } });
@@ -235,8 +279,9 @@ async function refreshSnapshot(env: Env): Promise<Snapshot> {
 /** Work computers never receive sensitive boards or cards. */
 function filterForDevice(snap: Snapshot, dev: Device): Snapshot {
   const items = snap.tables.Items || [];
+  const holdings = snap.tables.Holdings || [];
   if (dev !== 'work') {
-    return { ...snap, tables: { ...snap.tables, Items: items } };
+    return { ...snap, tables: { ...snap.tables, Items: items, Holdings: holdings } };
   }
   const hiddenBoards = new Set(snap.tables.Boards.filter((b) => b.sensitive === 'TRUE').map((b) => b.id));
   const visibleCards = snap.tables.Cards.filter((c) => c.sensitive !== 'TRUE' && !hiddenBoards.has(c.board_id));
@@ -247,6 +292,7 @@ function filterForDevice(snap: Snapshot, dev: Device): Snapshot {
       Boards: snap.tables.Boards.filter((b) => !hiddenBoards.has(b.id)),
       Cards: visibleCards,
       Items: items.filter((it) => visibleCardIds.has(it.card_id)),
+      Holdings: holdings.filter((h) => visibleCardIds.has(h.card_id)),
     },
   };
 }

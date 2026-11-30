@@ -4,6 +4,8 @@ import {
   type CardImage,
   type CardLayout,
   type Mutation,
+  type NavPoint,
+  type QuoteItem,
   type Row,
   type Snapshot,
   type TableName,
@@ -11,14 +13,18 @@ import {
 import {
   AuthError,
   apiForceRefresh,
+  apiGetNavHistory,
+  apiGetQuotes,
   apiGetSnapshot,
   apiLogin,
   apiLogout,
   apiMe,
   apiMutate,
+  apiRecordNavSnapshot,
   apiUploadImage,
 } from './api';
 import { compressImageFile } from './image';
+import { holdingQuoteKey } from './portfolio';
 import {
   clearLocalData,
   loadCachedSnapshot,
@@ -40,6 +46,13 @@ interface StoreValue {
   boards: Row[];
   cards: Row[];
   items: Row[];
+  holdings: Row[];
+  quotes: Record<string, QuoteItem>;
+  fxUsdCny: number;
+  fxUpdatedAt: string;
+  quotesLoading: boolean;
+  quotesUpdatedAt: number | null;
+  navPoints: NavPoint[];
   syncState: SyncState;
   lastSyncedAt: number | null;
   pendingCount: number;
@@ -49,6 +62,8 @@ interface StoreValue {
   login: (password: string, device: DeviceMode) => Promise<void>;
   logout: () => Promise<void>;
   refresh: (force?: boolean) => Promise<void>;
+  refreshQuotes: (force?: boolean) => Promise<void>;
+  recordNavNow: () => Promise<void>;
   upsertRow: (table: TableName, patch: Record<string, string>, existing?: Row) => Promise<string>;
   deleteRow: (table: TableName, row: Row) => Promise<void>;
   mutateBatch: (
@@ -60,18 +75,26 @@ interface StoreValue {
 
 const StoreContext = createContext<StoreValue | null>(null);
 
-const EMPTY_SNAPSHOT: Snapshot = { generated_at: 0, tables: { Boards: [], Cards: [], Items: [] } };
+const EMPTY_SNAPSHOT: Snapshot = {
+  generated_at: 0,
+  tables: { Boards: [], Cards: [], Items: [], Holdings: [] },
+};
 
 function applyOutboxToSnapshot(base: Snapshot, outbox: Mutation[]): Snapshot {
   const baseItems = base.tables.Items || [];
+  const baseHoldings = base.tables.Holdings || [];
   if (!outbox.length) {
-    if (base.tables.Items) return base;
-    return { generated_at: base.generated_at, tables: { ...base.tables, Items: [] } };
+    if (base.tables.Items && base.tables.Holdings) return base;
+    return {
+      generated_at: base.generated_at,
+      tables: { ...base.tables, Items: baseItems, Holdings: baseHoldings },
+    };
   }
   const tables: Record<TableName, Row[]> = {
     Boards: base.tables.Boards.map((r) => ({ ...r })),
     Cards: base.tables.Cards.map((r) => ({ ...r })),
     Items: baseItems.map((r) => ({ ...r })),
+    Holdings: baseHoldings.map((r) => ({ ...r })),
   };
   for (const m of outbox) {
     const list = tables[m.table];
@@ -109,12 +132,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [quotes, setQuotes] = useState<Record<string, QuoteItem>>({});
+  const [fxUsdCny, setFxUsdCny] = useState<number>(7.1);
+  const [fxUpdatedAt, setFxUpdatedAt] = useState<string>('');
+  const [quotesLoading, setQuotesLoading] = useState<boolean>(false);
+  const [quotesUpdatedAt, setQuotesUpdatedAt] = useState<number | null>(null);
+  const [navPoints, setNavPoints] = useState<NavPoint[]>([]);
+
   const etagRef = useRef<string | null>(null);
   const baseRef = useRef<Snapshot>(EMPTY_SNAPSHOT);
   const outboxRef = useRef<Mutation[]>([]);
   const flushingRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const layoutDebounceRef = useRef<number | null>(null);
+  const navRecordedSessionRef = useRef(false);
+  const backfilledNamesRef = useRef(new Set<string>());
 
   baseRef.current = baseSnapshot;
   outboxRef.current = outbox;
@@ -485,6 +517,92 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const effective = useMemo(() => applyOutboxToSnapshot(baseSnapshot, outbox), [baseSnapshot, outbox]);
+  const holdings = effective.tables.Holdings || [];
+
+  const quoteKeysSig = useMemo(() => {
+    const keys = Array.from(new Set(holdings.map(holdingQuoteKey).filter(Boolean))).sort();
+    return keys.join(',');
+  }, [holdings]);
+
+  const holdingsRef = useRef<Row[]>(holdings);
+  holdingsRef.current = holdings;
+
+  const refreshQuotes = useCallback(
+    async (force = false) => {
+      if (authState !== 'authed' || !navigator.onLine) return;
+      const keys = Array.from(new Set(holdingsRef.current.map(holdingQuoteKey).filter(Boolean)));
+      if (!keys.length) return;
+      setQuotesLoading(true);
+      try {
+        const res = await apiGetQuotes(keys, force);
+        setQuotes((prev) => ({ ...prev, ...res.quotes }));
+        if (res.fx?.USD_CNY > 0) {
+          setFxUsdCny(res.fx.USD_CNY);
+          setFxUpdatedAt(res.fx.updated_at || '');
+        }
+        setQuotesUpdatedAt(res.fetched_at || Date.now());
+
+        // Auto-backfill missing holding names once resolved by live quote
+        const toBackfill: { table: TableName; op: 'upsert'; row: Row; patch: Record<string, string> }[] = [];
+        for (const h of holdingsRef.current) {
+          if ((h.name || '').trim() || backfilledNamesRef.current.has(h.id)) continue;
+          const q = res.quotes[holdingQuoteKey(h)];
+          if (q && q.ok && q.name.trim()) {
+            backfilledNamesRef.current.add(h.id);
+            toBackfill.push({ table: 'Holdings', op: 'upsert', row: h, patch: { name: q.name.trim() } });
+          }
+        }
+        if (toBackfill.length > 0) {
+          void mutateBatch(toBackfill);
+        }
+
+        // Opportunistically record today's NAV snapshot once per session when synced
+        if (!navRecordedSessionRef.current && outboxRef.current.length === 0) {
+          navRecordedSessionRef.current = true;
+          apiRecordNavSnapshot()
+            .then((r) => {
+              if (r.points?.length) setNavPoints(r.points);
+            })
+            .catch(() => undefined);
+        }
+      } catch {
+        // non-fatal quote error
+      } finally {
+        setQuotesLoading(false);
+      }
+    },
+    [authState, mutateBatch],
+  );
+
+  const recordNavNow = useCallback(async () => {
+    if (authState !== 'authed' || !navigator.onLine) return;
+    if (outboxRef.current.length > 0) await flushOutbox();
+    const res = await apiRecordNavSnapshot();
+    if (res.points) setNavPoints(res.points);
+    showToast('已记录当前净值快照');
+  }, [authState, flushOutbox, showToast]);
+
+  // Fetch quotes & NAV history whenever the set of holding symbols changes
+  useEffect(() => {
+    if (authState !== 'authed' || !quoteKeysSig) return;
+    void refreshQuotes(false);
+    apiGetNavHistory(180)
+      .then((r) => {
+        if (r.points) setNavPoints(r.points);
+      })
+      .catch(() => undefined);
+  }, [authState, quoteKeysSig, refreshQuotes]);
+
+  // Poll quotes every 60s while authed, visible, and holding positions exist
+  useEffect(() => {
+    if (authState !== 'authed' || !quoteKeysSig) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void refreshQuotes(false);
+      }
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [authState, quoteKeysSig, refreshQuotes]);
 
   const value = useMemo<StoreValue>(
     () => ({
@@ -494,6 +612,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       boards: effective.tables.Boards,
       cards: effective.tables.Cards,
       items: effective.tables.Items || [],
+      holdings,
+      quotes,
+      fxUsdCny,
+      fxUpdatedAt,
+      quotesLoading,
+      quotesUpdatedAt,
+      navPoints,
       syncState,
       lastSyncedAt,
       pendingCount: outbox.length,
@@ -503,6 +628,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       login,
       logout,
       refresh,
+      refreshQuotes,
+      recordNavNow,
       upsertRow,
       deleteRow,
       mutateBatch,
@@ -514,6 +641,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       device,
       backendKind,
       effective,
+      holdings,
+      quotes,
+      fxUsdCny,
+      fxUpdatedAt,
+      quotesLoading,
+      quotesUpdatedAt,
+      navPoints,
       syncState,
       lastSyncedAt,
       outbox.length,
@@ -523,6 +657,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       login,
       logout,
       refresh,
+      refreshQuotes,
+      recordNavNow,
       upsertRow,
       deleteRow,
       mutateBatch,
