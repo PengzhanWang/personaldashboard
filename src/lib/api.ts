@@ -1,4 +1,6 @@
 import type {
+  IbkrStatusResponse,
+  IbkrSyncResponse,
   MutateResponse,
   Mutation,
   NavHistoryResponse,
@@ -111,4 +113,27 @@ export async function apiGetNavHistory(days = 180): Promise<NavHistoryResponse> 
 export async function apiRecordNavSnapshot(): Promise<{ point: NavPoint | null; points: NavPoint[] }> {
   const res = await fetch('/api/nav/snapshot', { method: 'POST', headers: HEADERS });
   return parseJson<{ point: NavPoint | null; points: NavPoint[] }>(res);
+}
+
+export async function apiGetIbkrStatus(): Promise<IbkrStatusResponse> {
+  const res = await fetch('/api/ibkr/status', { headers: { 'X-LifeOS': '1' } });
+  return parseJson<IbkrStatusResponse>(res);
+}
+
+export async function apiSaveIbkrConfig(token: string, queryId: string): Promise<IbkrStatusResponse> {
+  const res = await fetch('/api/ibkr/config', {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({ token, query_id: queryId }),
+  });
+  return parseJson<IbkrStatusResponse>(res);
+}
+
+export async function apiSyncIbkr(cardId?: string): Promise<IbkrSyncResponse> {
+  const res = await fetch('/api/ibkr/sync', {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({ card_id: cardId }),
+  });
+  return parseJson<IbkrSyncResponse>(res);
 }

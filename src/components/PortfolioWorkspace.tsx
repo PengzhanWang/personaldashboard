@@ -18,10 +18,12 @@ import {
   formatQuantity,
   formatSignedMoney,
   pnlColor,
+  todayCstDate,
   type ValuedHolding,
 } from '../lib/portfolio';
 import { useStore } from '../lib/store';
 import { HoldingImportModal } from './HoldingImportModal';
+import { IbkrSyncModal } from './IbkrSyncModal';
 import { AllocationDonut, NavHistoryChart, SparklineSvg, type DonutSlice } from './PortfolioCharts';
 
 interface PortfolioWorkspaceProps {
@@ -81,12 +83,13 @@ export function PortfolioWorkspace({
   const [searchQuery, setSearchQuery] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [importModalTab, setImportModalTab] = useState<'single' | 'batch' | null>(null);
+  const [ibkrModalOpen, setIbkrModalOpen] = useState(false);
   const [confirmDeleteHolding, setConfirmDeleteHolding] = useState<ValuedHolding | null>(null);
 
   // Inline editing cell state
   const [editingCell, setEditingCell] = useState<{
     rowId: string;
-    field: 'quantity' | 'cost_price' | 'market_price' | 'name' | 'platform';
+    field: 'quantity' | 'cost_price' | 'market_price' | 'apr' | 'name' | 'platform';
     val: string;
   } | null>(null);
 
@@ -111,12 +114,13 @@ export function PortfolioWorkspace({
         return;
       }
       if (confirmDeleteHolding) setConfirmDeleteHolding(null);
+      else if (ibkrModalOpen) setIbkrModalOpen(false);
       else if (importModalTab) setImportModalTab(null);
       else onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirmDeleteHolding, importModalTab, onClose]);
+  }, [confirmDeleteHolding, ibkrModalOpen, importModalTab, onClose]);
 
   const cardHoldings = useMemo(
     () => holdings.filter((h) => h.card_id === card.id),
@@ -195,7 +199,25 @@ export function PortfolioWorkspace({
       if (!Number.isFinite(num) || (field === 'quantity' && num <= 0) || num < 0) return;
       const nextStr = String(num);
       if (nextStr === (target[field] || '')) return;
-      void upsertRow('Holdings', { [field]: nextStr }, target);
+      const patch: Record<string, string> = { [field]: nextStr };
+      // 校准现金余额或理财现值时，刷新年化生息基准日期，避免重复计息
+      if ((field === 'quantity' && target.asset_type === 'cash') || field === 'market_price') {
+        if (parseFloat(target.apr || '0') > 0) {
+          patch.apr_date = todayCstDate();
+        }
+      }
+      void upsertRow('Holdings', patch, target);
+    } else if (field === 'apr') {
+      const cleaned = val.replace(/[%％\s]/g, '').trim();
+      const num = cleaned ? parseFloat(cleaned) : 0;
+      if (!Number.isFinite(num) || num < 0 || num >= 100) return;
+      const nextApr = num > 0 ? String(num) : '';
+      void upsertRow(
+        'Holdings',
+        { apr: nextApr, apr_date: num > 0 ? todayCstDate() : '' },
+        target,
+      );
+      showToast(num > 0 ? `已开启年化 ${num}% 自动估算日收益` : '已关闭年化自动生息');
     } else {
       const trimmed = val.trim();
       if (trimmed === (target[field] || '').trim()) return;
@@ -565,6 +587,15 @@ export function PortfolioWorkspace({
 
           <button
             type="button"
+            onClick={() => setIbkrModalOpen(true)}
+            title="配置并同步 IBKR 盈透证券持仓与美元现金（Flex 只读接口）"
+            className="dunkirk-btn bg-white/90 hover:bg-white px-2.5 py-1.5 nolan-label text-[10px] font-semibold text-[#2A7A68] cursor-pointer"
+          >
+            IBKR 同步
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleExportText()}
             title="复制当前全部资产清单文本（可备份或二次粘贴导入）"
             className="hidden xl:inline-flex dunkirk-btn bg-white/90 hover:bg-white px-2.5 py-1.5 nolan-label text-[10px] font-semibold text-[var(--muted-foreground)] hover:text-[#0F1E30] cursor-pointer"
@@ -671,8 +702,8 @@ export function PortfolioWorkspace({
         </div>
 
         <div className="flex flex-col justify-center gap-1.5">
-          <div className="flex items-center justify-between nolan-label text-[9.5px] font-semibold text-[var(--muted-foreground)]">
-            <span>STRUCTURE · 资产结构</span>
+          <div className="flex items-center justify-between gap-2 nolan-label text-[9.5px] font-semibold text-[var(--muted-foreground)] whitespace-nowrap">
+            <span>STRUCTURE · 结构</span>
             <span className="font-mono">
               现金 {summary.liquid_cash_pct.toFixed(0)}% · USD {summary.usd_weight_pct.toFixed(0)}%
             </span>
@@ -906,10 +937,13 @@ export function PortfolioWorkspace({
                                 editingCell?.rowId === h.row.id && editingCell.field === 'cost_price';
                               const isEditingMkt =
                                 editingCell?.rowId === h.row.id && editingCell.field === 'market_price';
+                              const isEditingApr =
+                                editingCell?.rowId === h.row.id && editingCell.field === 'apr';
                               const isEditingName =
                                 editingCell?.rowId === h.row.id && editingCell.field === 'name';
                               const isEditingPlat =
                                 editingCell?.rowId === h.row.id && editingCell.field === 'platform';
+                              const supportsApr = !h.is_live && !h.is_liability;
 
                               return (
                                 <tr key={h.row.id} className="hover:bg-[#ECF0F4]/35 group/row transition">
@@ -1021,6 +1055,49 @@ export function PortfolioWorkspace({
                                           +平台
                                         </button>
                                       )}
+                                      {supportsApr &&
+                                        (isEditingApr ? (
+                                          <input
+                                            type="number"
+                                            step="any"
+                                            autoFocus
+                                            value={editingCell.val}
+                                            onChange={(e) =>
+                                              setEditingCell({ ...editingCell, val: e.target.value })
+                                            }
+                                            onBlur={commitCellEdit}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') commitCellEdit();
+                                            }}
+                                            placeholder="年化%"
+                                            className="w-16 bg-white border border-[#2A7A68] rounded-[2px] px-1 py-0 text-[10px]"
+                                          />
+                                        ) : h.apr > 0 ? (
+                                          <span
+                                            onClick={() =>
+                                              setEditingCell({
+                                                rowId: h.row.id,
+                                                field: 'apr',
+                                                val: String(h.apr),
+                                              })
+                                            }
+                                            title={`按年化 ${h.apr}% 自动估算每日收益（基准日 ${h.apr_date || '今日'}，点击修改）`}
+                                            className="px-1 rounded-[2px] bg-[#2A7A68]/12 text-[#1E7F5C] text-[9.5px] font-semibold cursor-pointer"
+                                          >
+                                            年化 {h.apr}%
+                                          </span>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setEditingCell({ rowId: h.row.id, field: 'apr', val: '' })
+                                            }
+                                            title="设置参考年化收益率，开启每日自动生息"
+                                            className="opacity-0 group-hover/row:opacity-70 hover:!opacity-100 text-[10px] text-[#2A7A68] cursor-pointer"
+                                          >
+                                            +年化
+                                          </button>
+                                        ))}
                                     </div>
                                   </td>
 
@@ -1073,10 +1150,16 @@ export function PortfolioWorkspace({
                                     style={{
                                       color: h.quote_ok
                                         ? pnlColor(h.day_change_pct, colorScheme)
-                                        : '#5C6F84',
+                                        : h.apr > 0
+                                          ? '#1E7F5C'
+                                          : '#5C6F84',
                                     }}
                                   >
-                                    {h.quote_ok ? formatPct(h.day_change_pct) : '—'}
+                                    {h.quote_ok
+                                      ? formatPct(h.day_change_pct)
+                                      : h.apr > 0
+                                        ? `${h.apr.toFixed(2)}%年`
+                                        : '—'}
                                   </td>
 
                                   {/* Quantity / Balance (inline editable) */}
@@ -1197,18 +1280,22 @@ export function PortfolioWorkspace({
                                   {/* Today PnL */}
                                   <td
                                     className="py-2.5 px-3 text-right font-mono font-medium"
+                                    title={h.apr > 0 && !h.quote_ok ? `按参考年化 ${h.apr}% 自动估算的日收益` : undefined}
                                     style={{
-                                      color: h.quote_ok
-                                        ? pnlColor(h.today_pnl_cny, colorScheme)
-                                        : '#5C6F84',
+                                      color:
+                                        h.quote_ok || h.apr > 0
+                                          ? pnlColor(h.today_pnl_cny, colorScheme)
+                                          : '#5C6F84',
                                     }}
                                   >
-                                    {h.quote_ok ? formatSignedMoney(h.today_pnl_cny, 'CNY', hideAmounts) : '—'}
+                                    {h.quote_ok || h.apr > 0
+                                      ? formatSignedMoney(h.today_pnl_cny, 'CNY', hideAmounts)
+                                      : '—'}
                                   </td>
 
                                   {/* Total PnL + Return % */}
                                   <td className="py-2.5 px-3 text-right font-mono">
-                                    {h.is_cash_like ? (
+                                    {h.is_cash_like && h.apr_accrued_cny <= 0 ? (
                                       <span className="text-[var(--muted-foreground)]">—</span>
                                     ) : (
                                       <>
@@ -1435,6 +1522,8 @@ export function PortfolioWorkspace({
           onClose={() => setImportModalTab(null)}
         />
       )}
+
+      {ibkrModalOpen && <IbkrSyncModal cardId={card.id} onClose={() => setIbkrModalOpen(false)} />}
 
       {confirmDeleteHolding && (
         <div

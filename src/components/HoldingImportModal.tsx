@@ -15,6 +15,7 @@ import {
   formatMoney,
   formatPrice,
   parseBatchHoldingsText,
+  todayCstDate,
   type ParsedHoldingDraft,
 } from '../lib/portfolio';
 import { useStore } from '../lib/store';
@@ -43,6 +44,7 @@ export function HoldingImportModal({
   const [qtyInput, setQtyInput] = useState('');
   const [costInput, setCostInput] = useState('');
   const [marketValInput, setMarketValInput] = useState('');
+  const [aprInput, setAprInput] = useState('');
   const [singleCostMode, setSingleCostMode] = useState<'unit' | 'total'>('unit');
   const [fundManualMode, setFundManualMode] = useState(false);
   const [platformInput, setPlatformInput] = useState('');
@@ -133,6 +135,7 @@ export function HoldingImportModal({
     if (finalType === 'cash' || finalType === 'debt') {
       const amount = parseFloat(qtyInput.replace(/,/g, '')) || 0;
       const finalName = nameInput.trim();
+      const aprVal = finalType === 'cash' ? parseFloat(aprInput.replace(/[%％]/g, '')) || 0 : 0;
       if (!finalName) {
         showToast(finalType === 'debt' ? '请输入负债名称（如：招行信用卡本月应还）' : '请输入现金账户名称（如：微信零钱）');
         return;
@@ -151,6 +154,8 @@ export function HoldingImportModal({
           quantity: String(Number(amount.toFixed(2))),
           cost_price: '1',
           market_price: '1',
+          apr: aprVal > 0 ? String(aprVal) : '',
+          apr_date: aprVal > 0 ? todayCstDate() : '',
           currency: currencyChoice,
           platform: platformInput.trim(),
           sort: nextSort,
@@ -171,6 +176,7 @@ export function HoldingImportModal({
       const mkt = parseFloat(marketValInput.replace(/,/g, '')) || 0;
       const rawCost = parseFloat(costInput.replace(/,/g, ''));
       const cost = Number.isFinite(rawCost) && rawCost > 0 ? rawCost : mkt;
+      const aprVal = parseFloat(aprInput.replace(/[%％]/g, '')) || 0;
       if (!finalName) {
         showToast('请输入产品或组合名称（如：招行月月宝 / 支付宝稳健理财）');
         return;
@@ -189,6 +195,8 @@ export function HoldingImportModal({
           quantity: '1',
           cost_price: String(Number(cost.toFixed(4))),
           market_price: String(Number(mkt.toFixed(4))),
+          apr: aprVal > 0 ? String(aprVal) : '',
+          apr_date: aprVal > 0 ? todayCstDate() : '',
           currency: finalType === 'wealth' ? currencyChoice : 'CNY',
           platform: platformInput.trim(),
           sort: nextSort,
@@ -361,6 +369,11 @@ export function HoldingImportModal({
             cost_price: String(Number(item.cost_price.toFixed(6))),
             market_price:
               item.market_price !== undefined ? String(Number(item.market_price.toFixed(4))) : match?.market_price || '',
+            apr: item.apr !== undefined ? String(item.apr) : match?.apr || '',
+            apr_date:
+              item.apr !== undefined || (match?.apr && parseFloat(match.apr) > 0)
+                ? todayCstDate()
+                : match?.apr_date || '',
             currency: item.currency,
             platform: item.platform,
             sort: match ? match.sort || '0' : String(sortCursor++),
@@ -714,7 +727,23 @@ export function HoldingImportModal({
               </>
             )}
 
-            {/* Platform + Note */}
+            {/* Platform + Note (+ optional APR for cash/wealth) */}
+            {(effectiveSingleType === 'cash' || isManualValType) && (
+              <div className="space-y-1">
+                <label className="font-semibold text-[#0F1E30] block">
+                  参考年化收益率 APR%（可选，填写后按日自动估算收益与滚动市值）
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={aprInput}
+                  onChange={(e) => setAprInput(e.target.value)}
+                  placeholder="如：朝朝宝填 1.97，月月宝填 2.30（留空不计息）"
+                  className="w-full bg-[#ECF0F4]/45 border border-[var(--hairline-strong)] rounded-[2px] px-3 py-2 font-mono focus:outline-none focus:bg-white focus:border-[#0F1E30]"
+                />
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="font-semibold text-[#0F1E30] block">所属账户 / 平台（用于按平台汇总）</label>
@@ -884,6 +913,7 @@ export function HoldingImportModal({
                               <div className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
                                 {isLive ? row.symbol : row.currency}
                                 {row.platform ? ` · ${row.platform}` : ''}
+                                {row.apr ? ` · 年化 ${row.apr}%` : ''}
                               </div>
                             </td>
                             <td className="py-2 px-2.5 text-right font-mono">

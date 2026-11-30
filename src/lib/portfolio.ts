@@ -24,6 +24,10 @@ export interface ValuedHolding {
   quantity: number;
   cost_price: number;
   market_price: number;
+  apr: number;
+  apr_date: string;
+  apr_daily_cny: number;
+  apr_accrued_cny: number;
   price: number;
   prev_close: number;
   day_change_pct: number;
@@ -142,12 +146,25 @@ export function holdingQuoteKey(row: Record<string, string>): string {
   return `${type}:${sym}`;
 }
 
+export function todayCstDate(now = new Date()): string {
+  return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
+function daysBetweenDateStrings(fromDate: string, toDate: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) return 0;
+  const t1 = Date.parse(`${fromDate}T00:00:00Z`);
+  const t2 = Date.parse(`${toDate}T00:00:00Z`);
+  if (!Number.isFinite(t1) || !Number.isFinite(t2)) return 0;
+  return Math.max(0, Math.floor((t2 - t1) / 86_400_000));
+}
+
 export function computePortfolioSummary(
   rows: Row[],
   quotes: Record<string, QuoteItem>,
   usdCny: number,
 ): PortfolioSummary {
   const fx = usdCny > 0 ? usdCny : 7.1;
+  const todayStr = todayCstDate();
   const sorted = [...rows].sort(
     (a, b) => Number(a.sort || '0') - Number(b.sort || '0') || (a.created_at || '').localeCompare(b.created_at || ''),
   );
@@ -160,6 +177,9 @@ export function computePortfolioSummary(
     const qty = Math.max(0, parseFloat(row.quantity || '0') || 0);
     const rawCost = Math.max(0, parseFloat(row.cost_price || '0') || 0);
     const rawManualPrice = Math.max(0, parseFloat(row.market_price || '0') || 0);
+    const apr = Math.max(0, parseFloat(row.apr || '0') || 0);
+    const aprDate = (row.apr_date || row.updated_at || '').slice(0, 10);
+    const elapsedDays = apr > 0 ? daysBetweenDateStrings(aprDate, todayStr) : 0;
 
     const isLiability = type === 'debt';
     const isCashLike = type === 'cash' || type === 'debt';
@@ -167,8 +187,13 @@ export function computePortfolioSummary(
     const isManualValuation = !isCashLike && !isLive;
 
     if (isCashLike) {
-      const mktNative = qty;
+      const dailyYieldNative = !isLiability && apr > 0 ? (qty * (apr / 100)) / 365 : 0;
+      const accruedNative = dailyYieldNative * elapsedDays;
+      const mktNative = qty + accruedNative;
       const mktCny = mktNative * fxRate;
+      const costCny = qty * fxRate;
+      const dailyCny = dailyYieldNative * fxRate;
+      const accruedCny = accruedNative * fxRate;
       return {
         row,
         asset_type: type,
@@ -180,6 +205,10 @@ export function computePortfolioSummary(
         quantity: qty,
         cost_price: 1,
         market_price: 1,
+        apr: isLiability ? 0 : apr,
+        apr_date: aprDate,
+        apr_daily_cny: dailyCny,
+        apr_accrued_cny: accruedCny,
         price: 1,
         prev_close: 1,
         day_change_pct: 0,
@@ -192,21 +221,24 @@ export function computePortfolioSummary(
         is_cash_like: true,
         is_manual_valuation: false,
         market_value_native: mktNative,
-        cost_basis_native: mktNative,
+        cost_basis_native: qty,
         market_value_cny: mktCny,
-        cost_basis_cny: mktCny,
-        today_pnl_cny: 0,
-        total_pnl_cny: 0,
-        total_pnl_pct: 0,
+        cost_basis_cny: costCny,
+        today_pnl_cny: dailyCny,
+        total_pnl_cny: accruedCny,
+        total_pnl_pct: qty > 0 && accruedNative > 0 ? (accruedNative / qty) * 100 : 0,
       };
     }
 
     const q = isLive && symbol ? quotes[`${type}:${symbol}`] : undefined;
     const quoteOk = Boolean(q && q.ok && q.price > 0);
-    const price = quoteOk ? q!.price : rawManualPrice > 0 ? rawManualPrice : rawCost;
-    const effectiveCost = rawCost > 0 ? rawCost : price;
+    const baseUnitPrice = quoteOk ? q!.price : rawManualPrice > 0 ? rawManualPrice : rawCost;
+    const dailyYieldUnit = !quoteOk && apr > 0 ? (baseUnitPrice * (apr / 100)) / 365 : 0;
+    const accruedUnit = dailyYieldUnit * elapsedDays;
+    const price = baseUnitPrice + accruedUnit;
+    const effectiveCost = rawCost > 0 ? rawCost : baseUnitPrice;
     const prevClose = quoteOk && q!.prev_close > 0 ? q!.prev_close : price;
-    const dayChange = quoteOk ? price - prevClose : 0;
+    const dayChange = quoteOk ? price - prevClose : dailyYieldUnit;
     const dayChangePct = quoteOk
       ? Number.isFinite(q!.change_pct)
         ? q!.change_pct
@@ -233,7 +265,11 @@ export function computePortfolioSummary(
       currency,
       quantity: qty,
       cost_price: effectiveCost,
-      market_price: rawManualPrice > 0 ? rawManualPrice : price,
+      market_price: rawManualPrice > 0 ? rawManualPrice : baseUnitPrice,
+      apr: isLive ? 0 : apr,
+      apr_date: aprDate,
+      apr_daily_cny: qty * dailyYieldUnit * fxRate,
+      apr_accrued_cny: qty * accruedUnit * fxRate,
       price,
       prev_close: prevClose,
       day_change_pct: dayChangePct,
@@ -271,7 +307,8 @@ export function computePortfolioSummary(
   const investedMarketCny = investedPrelim.reduce((s, h) => s + h.market_value_cny, 0);
   const investedCostCny = investedPrelim.reduce((s, h) => s + h.cost_basis_cny, 0);
 
-  const todayPnlCny = investedPrelim.reduce((s, h) => s + h.today_pnl_cny, 0);
+  // 今日盈亏包含行情波动 + 已开启年化生息的现金/理财估算日收益
+  const todayPnlCny = assetPrelim.reduce((s, h) => s + h.today_pnl_cny, 0);
   const totalPnlCny = investedMarketCny - investedCostCny;
   const totalPnlPct = investedCostCny > 0 ? (totalPnlCny / investedCostCny) * 100 : 0;
 
@@ -501,6 +538,7 @@ export interface ParsedHoldingDraft {
   quantity: number;
   cost_price: number;
   market_price?: number;
+  apr?: number;
   platform: string;
   note?: string;
   price?: number;
@@ -530,10 +568,27 @@ function normalizeCurrencyToken(raw: string): CurrencyCode {
   return u === 'USD' || u === '美元' ? 'USD' : 'CNY';
 }
 
+function extractAprToken(parts: string[]): { apr?: number; rest: string[] } {
+  const rest: string[] = [];
+  let apr: number | undefined;
+  for (const tok of parts) {
+    const m = tok.match(/^(?:APR|年化)\s*[:=：]?\s*(\d+(?:\.\d+)?)%?$/i);
+    if (m) {
+      const n = parseFloat(m[1]);
+      if (Number.isFinite(n) && n > 0 && n < 100) {
+        apr = n;
+        continue;
+      }
+    }
+    rest.push(tok);
+  }
+  return { apr, rest };
+}
+
 /**
  * 解析批量粘贴文本，支持全量个人资产格式：
- * 1) 现金/活期：`现金 名称 金额 [CNY|USD] [平台]`
- * 2) 稳健理财：`理财 名称 当前市值 [投入本金] [平台]`
+ * 1) 现金/活期：`现金 名称 金额 [CNY|USD] [平台] [APR=1.97]`
+ * 2) 稳健理财：`理财 名称 当前市值 [投入本金] [平台] [APR=2.3]`
  * 3) 手动基金汇总：`手动基金 名称 当前市值 [投入本金] [平台]`
  * 4) 负债/应还：`负债 名称 应还金额 [CNY|USD] [平台]`
  * 5) 实时行情标的：`代码 数量 成本单价 [平台] [名称]`
@@ -552,9 +607,10 @@ export function parseBatchHoldingsText(
 
   lines.forEach((line, idx) => {
     const hasExplicitDelim = /[\t|｜,，;；]/.test(line);
-    const parts = (hasExplicitDelim ? line.split(/[\t|｜,，;；]+/) : line.split(/\s+/))
+    const rawParts = (hasExplicitDelim ? line.split(/[\t|｜,，;；]+/) : line.split(/\s+/))
       .map((s) => s.trim())
       .filter(Boolean);
+    const { apr, rest: parts } = extractAprToken(rawParts);
     if (parts.length < 2) return;
 
     // 跳过表头行
@@ -596,6 +652,7 @@ export function parseBatchHoldingsText(
         quantity: Number(amount.toFixed(2)),
         cost_price: 1,
         market_price: 1,
+        ...(assetType === 'cash' && apr ? { apr } : {}),
         platform,
         price: 1,
         quote_ok: false,
@@ -637,6 +694,7 @@ export function parseBatchHoldingsText(
         quantity: 1,
         cost_price: Number(costVal.toFixed(4)),
         market_price: Number(marketVal.toFixed(4)),
+        ...(apr ? { apr } : {}),
         platform,
         price: Number(marketVal.toFixed(4)),
         quote_ok: false,
@@ -697,19 +755,20 @@ export function exportHoldingsToBatchText(holdings: ValuedHolding[]): string {
   const lines: string[] = ['# 个人资产管理看板导出（可直接粘贴回「批量导入」）'];
   for (const h of holdings) {
     const plat = h.platform || '';
+    const aprTag = h.apr > 0 ? `APR=${h.apr}` : '';
     if (h.asset_type === 'cash') {
-      lines.push(['现金', h.name, h.quantity.toFixed(2), h.currency, plat].filter(Boolean).join(' | '));
+      lines.push(['现金', h.name, h.market_value_native.toFixed(2), h.currency, plat, aprTag].filter(Boolean).join(' | '));
     } else if (h.asset_type === 'debt') {
       lines.push(['负债', h.name, h.quantity.toFixed(2), h.currency, plat].filter(Boolean).join(' | '));
     } else if (h.asset_type === 'wealth') {
       lines.push(
-        ['理财', h.name, h.market_value_native.toFixed(2), h.cost_basis_native.toFixed(2), plat]
+        ['理财', h.name, h.market_value_native.toFixed(2), h.cost_basis_native.toFixed(2), plat, aprTag]
           .filter(Boolean)
           .join(' | '),
       );
     } else if (h.asset_type === 'fund' && !h.is_live) {
       lines.push(
-        ['手动基金', h.name, h.market_value_native.toFixed(2), h.cost_basis_native.toFixed(2), plat]
+        ['手动基金', h.name, h.market_value_native.toFixed(2), h.cost_basis_native.toFixed(2), plat, aprTag]
           .filter(Boolean)
           .join(' | '),
       );

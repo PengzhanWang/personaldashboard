@@ -50,6 +50,8 @@ export const TABLE_COLUMNS: Record<TableName, readonly string[]> = {
     'sort',
     'note',
     'market_price',
+    'apr',
+    'apr_date',
   ],
 };
 
@@ -344,6 +346,29 @@ export interface NavPoint {
 
 export interface NavHistoryResponse {
   points: NavPoint[];
+}
+
+export interface IbkrStatusResponse {
+  configured: boolean;
+  source: 'env' | 'kv' | 'none';
+  query_id_masked?: string;
+  token_masked?: string;
+  last_sync_at?: string;
+  last_summary?: string;
+  last_error?: string;
+}
+
+export interface IbkrSyncResponse {
+  ok: boolean;
+  card_id: string;
+  updated: number;
+  added: number;
+  removed: number;
+  unchanged: number;
+  cash_usd: number | null;
+  positions_count: number;
+  synced_at: string;
+  summary: string;
 }
 
 export function inferCurrency(assetType: AssetType): CurrencyCode {

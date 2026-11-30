@@ -10,6 +10,7 @@ import {
   type Session,
 } from './auth';
 import { getBackend } from './backend';
+import { getIbkrStatus, saveIbkrConfig, syncIbkrHoldings } from './ibkr';
 import {
   fetchQuotesWithCache,
   getNavHistory,
@@ -53,6 +54,14 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       (async () => {
+        try {
+          const st = await getIbkrStatus(env);
+          if (st.configured) {
+            await syncIbkrHoldings(env);
+          }
+        } catch (e) {
+          console.error('cron ibkr sync failed', e);
+        }
         try {
           await refreshSnapshot(env);
         } catch (e) {
@@ -163,6 +172,23 @@ async function handleApi(req: Request, url: URL, env: Env, ctx: ExecutionContext
     const point = await recordPortfolioNavSnapshot(env, false);
     const points = await getNavHistory(env, 180);
     return json({ point, points });
+  }
+
+  if (path === '/api/ibkr/status' && req.method === 'GET') {
+    const status = await getIbkrStatus(env);
+    return json(status);
+  }
+
+  if (path === '/api/ibkr/config' && req.method === 'POST') {
+    const body = (await req.json().catch(() => ({}))) as { token?: string; query_id?: string };
+    const status = await saveIbkrConfig(env, String(body.token || ''), String(body.query_id || ''));
+    return json(status);
+  }
+
+  if (path === '/api/ibkr/sync' && req.method === 'POST') {
+    const body = (await req.json().catch(() => ({}))) as { card_id?: string };
+    const result = await syncIbkrHoldings(env, body.card_id ? String(body.card_id) : undefined);
+    return json(result);
   }
 
   return json({ error: 'not found' }, { status: 404 });

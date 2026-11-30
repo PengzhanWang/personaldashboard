@@ -732,6 +732,18 @@ export async function getNavHistory(env: Env, days = 180): Promise<NavPoint[]> {
   return list.slice(list.length - days);
 }
 
+function todayCstDateString(now = new Date()): string {
+  return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
+function daysBetweenDateStrings(fromDate: string, toDate: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) return 0;
+  const t1 = Date.parse(`${fromDate}T00:00:00Z`);
+  const t2 = Date.parse(`${toDate}T00:00:00Z`);
+  if (!Number.isFinite(t1) || !Number.isFinite(t2)) return 0;
+  return Math.max(0, Math.floor((t2 - t1) / 86_400_000));
+}
+
 export async function recordPortfolioNavSnapshot(env: Env, forceQuotes = false): Promise<NavPoint | null> {
   let snap = await env.KV.get<Snapshot>(SNAPSHOT_KEY, 'json');
   if (!snap) {
@@ -769,12 +781,17 @@ export async function recordPortfolioNavSnapshot(env: Env, forceQuotes = false):
   let investPnlCny = 0;
   const byCard: Record<string, { total_cny: number; cost_cny: number; pnl_cny: number }> = {};
 
+  const todayCst = todayCstDateString();
+
   for (const h of holdings) {
     const type: AssetType = isValidAssetType(h.asset_type) ? h.asset_type : 'fund';
     const sym = normalizeHoldingSymbol(h.symbol || '', type);
     const qty = parseFloat(h.quantity || '0') || 0;
     const costPrice = parseFloat(h.cost_price || '0') || 0;
     const manualPrice = parseFloat(h.market_price || '0') || 0;
+    const apr = Math.max(0, parseFloat(h.apr || '0') || 0);
+    const baseDate = (h.apr_date || h.updated_at || '').slice(0, 10);
+    const elapsedDays = apr > 0 ? daysBetweenDateStrings(baseDate, todayCst) : 0;
     if (qty <= 0) continue;
 
     const currency = h.currency === 'USD' || type === 'us' ? 'USD' : 'CNY';
@@ -782,7 +799,8 @@ export async function recordPortfolioNavSnapshot(env: Env, forceQuotes = false):
     const bucket = (byCard[h.card_id] ||= { total_cny: 0, cost_cny: 0, pnl_cny: 0 });
 
     if (type === 'cash') {
-      const valCny = qty * rate;
+      const accrued = apr > 0 ? qty * (apr / 100) * (elapsedDays / 365) : 0;
+      const valCny = (qty + accrued) * rate;
       netWorthCny += valCny;
       bucket.total_cny = roundNum(bucket.total_cny + valCny, 2);
       continue;
@@ -796,9 +814,11 @@ export async function recordPortfolioNavSnapshot(env: Env, forceQuotes = false):
     }
 
     const q = isLiveQuotedHolding(type, sym) && sym ? quotes[`${type}:${sym}`] : undefined;
-    const unitPrice =
+    const rawUnitPrice =
       q && q.ok && q.price > 0 ? q.price : manualPrice > 0 ? manualPrice : costPrice;
-    const effectiveCost = costPrice > 0 ? costPrice : unitPrice;
+    const accruedUnit = !q?.ok && apr > 0 ? rawUnitPrice * (apr / 100) * (elapsedDays / 365) : 0;
+    const unitPrice = rawUnitPrice + accruedUnit;
+    const effectiveCost = costPrice > 0 ? costPrice : rawUnitPrice;
 
     const mkt = qty * unitPrice * rate;
     const cst = qty * effectiveCost * rate;

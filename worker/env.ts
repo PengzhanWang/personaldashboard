@@ -13,4 +13,8 @@ export interface Env {
   GAS_URL?: string;
   /** Shared HMAC secret with Apps Script (Script Property HMAC_SECRET). */
   GAS_HMAC_SECRET?: string;
+  /** Optional IBKR Flex Web Service read-only token (wrangler secret). */
+  IBKR_FLEX_TOKEN?: string;
+  /** Optional IBKR Flex Query ID (wrangler secret or KV-configured). */
+  IBKR_FLEX_QUERY_ID?: string;
 }

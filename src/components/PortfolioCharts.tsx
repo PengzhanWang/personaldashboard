@@ -133,18 +133,18 @@ export function AllocationDonut({
         </div>
       </div>
 
-      <div className="flex-1 min-w-0 space-y-1.5 text-xs">
+      <div className="flex-1 min-w-0 space-y-1.5 text-[11px]">
         {(active.length > 0 ? active : slices).map((a) => (
-          <div key={a.id} className="flex items-center justify-between gap-2">
+          <div key={a.id} className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="w-2 h-2 shrink-0 rounded-[1px]" style={{ background: a.color }} />
               <span className="truncate font-medium text-[#0F1E30]">{a.label}</span>
             </div>
-            <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
+            <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10.5px]">
               <span className="text-[var(--muted-foreground)]">
                 {totalValueCny > 0 ? `${a.weight_pct.toFixed(1)}%` : '0.0%'}
               </span>
-              <span className="font-semibold text-[#0F1E30] w-20 text-right">
+              <span className="font-semibold text-[#0F1E30] min-w-[68px] text-right">
                 {formatMoney(a.value_cny, 'CNY', hideAmounts, true)}
               </span>
             </div>

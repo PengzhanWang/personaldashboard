@@ -307,6 +307,8 @@ function CanvasShell() {
             quantity: h.quantity || '0',
             cost_price: h.cost_price || '0',
             market_price: h.market_price || '',
+            apr: h.apr || '',
+            apr_date: h.apr_date || '',
             currency: h.currency || 'CNY',
             platform: h.platform || '',
             sort: h.sort || '0',

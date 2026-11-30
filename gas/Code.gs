@@ -48,6 +48,8 @@ const TABLE_COLUMNS = {
     'sort',
     'note',
     'market_price',
+    'apr',
+    'apr_date',
   ]),
 };
 
