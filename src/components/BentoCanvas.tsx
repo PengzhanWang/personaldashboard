@@ -110,6 +110,14 @@ interface ContextMenuState {
   y: number;
 }
 
+interface InlineEditState {
+  cardId: string;
+  lineIdx: number;
+  prefix: string;
+  value: string;
+  original: string;
+}
+
 export function BentoCanvas({
   cards,
   boards,
@@ -165,8 +173,23 @@ export function BentoCanvas({
   const [quickInputs, setQuickInputs] = useState<Record<string, string>>({});
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null);
+  const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const inlineEditCommittedRef = useRef(false);
+  const justEndedEditRef = useRef<string | null>(null);
   const revealTimersRef = useRef(new Map<string, number>());
   const justDraggedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!inlineEdit) return;
+    const el = inlineTextareaRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [inlineEdit?.cardId, inlineEdit?.lineIdx]);
 
   const [narrowScreen, setNarrowScreen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
@@ -345,10 +368,13 @@ export function BentoCanvas({
     const target = e.target as HTMLElement;
     if (
       target.closest('[data-no-drag]') ||
+      target.closest('[data-text-content]') ||
       target.closest('[data-check]') ||
       target.closest('[data-lightbox]') ||
       target.closest('a') ||
-      target.closest('input')
+      target.closest('button') ||
+      target.closest('input') ||
+      target.closest('textarea')
     ) {
       return;
     }
@@ -469,6 +495,42 @@ export function BentoCanvas({
     onUpdateCard(card, { content_md: lines.join('\n') });
   }
 
+  function startInlineEdit(e: React.MouseEvent, card: Row, lineIdx: number, prefix: string, text: string) {
+    e.stopPropagation();
+    // 若用户刚划选了文字准备复制，不进入编辑态
+    const selectedText = window.getSelection()?.toString();
+    if (selectedText && selectedText.length > 0) return;
+    inlineEditCommittedRef.current = false;
+    setInlineEdit({
+      cardId: card.id,
+      lineIdx,
+      prefix,
+      value: text,
+      original: text,
+    });
+  }
+
+  function commitInlineEdit(card: Row, cancel = false) {
+    if (inlineEditCommittedRef.current) return;
+    inlineEditCommittedRef.current = true;
+    const current = inlineEdit;
+    setInlineEdit(null);
+    justEndedEditRef.current = card.id;
+    window.setTimeout(() => {
+      if (justEndedEditRef.current === card.id) justEndedEditRef.current = null;
+    }, 180);
+    if (cancel || !current || current.cardId !== card.id) return;
+    if (current.value === current.original) return;
+    const nextLines = (card.content_md || '').split('\n');
+    if (current.lineIdx < 0 || current.lineIdx >= nextLines.length) return;
+    if (current.value.trim() === '') {
+      nextLines.splice(current.lineIdx, 1);
+    } else {
+      nextLines[current.lineIdx] = current.prefix ? `${current.prefix}${current.value}` : current.value;
+    }
+    onUpdateCard(card, { content_md: nextLines.join('\n') });
+  }
+
   function commitQuickInput(card: Row) {
     const val = (quickInputs[card.id] || '').trim();
     if (!val) return;
@@ -583,12 +645,19 @@ export function BentoCanvas({
                 onContextMenu={(e) => openContextMenu(e, card)}
                 onClick={(e) => {
                   if (justDraggedRef.current === card.id) return;
+                  if (justEndedEditRef.current === card.id) return;
+                  if (inlineEdit?.cardId === card.id) return;
+                  const selectedText = window.getSelection()?.toString().trim();
+                  if (selectedText) return;
                   const t = e.target as HTMLElement;
                   if (
+                    t.closest('[data-text-content]') ||
                     t.closest('[data-check]') ||
                     t.closest('[data-lightbox]') ||
                     t.closest('a') ||
+                    t.closest('button') ||
                     t.closest('input') ||
+                    t.closest('textarea') ||
                     t.closest('[data-no-drag]')
                   ) {
                     return;
@@ -700,6 +769,24 @@ export function BentoCanvas({
                         </button>
                       )}
 
+                      {!isLocked && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenWorkspace(card);
+                          }}
+                          title="查看详情 / 打开全屏工作台"
+                          className={`px-1.5 py-0.5 rounded-[2px] border nolan-label text-[9px] font-semibold cursor-pointer transition shrink-0 ${
+                            isInk
+                              ? 'border-white/25 text-white/80 hover:bg-[#ECF0F4] hover:text-[#0F1E30] hover:border-[#ECF0F4]'
+                              : 'border-[var(--hairline)] text-[var(--muted-foreground)] hover:bg-[#0F1E30] hover:text-white hover:border-[#0F1E30]'
+                          }`}
+                        >
+                          详情 ↗
+                        </button>
+                      )}
+
                       <div className={`flex items-center gap-1 ${isMobile ? '' : 'hover-controls'}`}>
                         <button
                           type="button"
@@ -756,11 +843,11 @@ export function BentoCanvas({
                   ) : isPortfolio ? (
                     <PortfolioCover card={card} layout={layout} boxH={box.h} isInk={isInk} />
                   ) : hasWorkspaceItems ? (
-                    <div className="px-4 py-2.5 flex-1 min-h-0 flex flex-col justify-between gap-2 overflow-hidden select-none">
+                    <div className="px-4 py-2.5 flex-1 min-h-0 flex flex-col justify-between gap-2 overflow-hidden">
                       <div className="flex-1 min-h-0 overflow-hidden space-y-2">
                         {/* Progress bar */}
                         {doneColId && (
-                          <div className="space-y-1">
+                          <div className="space-y-1 select-none">
                             <div className="flex items-center justify-between text-[10px] font-mono">
                               <span className="nolan-label text-[9px] muted-text text-[var(--muted-foreground)]">
                                 PROGRESS
@@ -786,7 +873,7 @@ export function BentoCanvas({
                         )}
 
                         {/* Resource Type Pills */}
-                        <div className="flex flex-wrap gap-1">
+                        <div className="flex flex-wrap gap-1 select-none">
                           {ITEM_TYPES.map((t) => {
                             const cnt = typeCounts[t.id] || 0;
                             if (!cnt) return null;
@@ -813,7 +900,7 @@ export function BentoCanvas({
                         {/* Next-up Preview */}
                         {nextItems.length > 0 ? (
                           <div className="space-y-1">
-                            <div className="nolan-label text-[8.5px] font-semibold muted-text text-[var(--muted-foreground)]">
+                            <div className="nolan-label text-[8.5px] font-semibold muted-text text-[var(--muted-foreground)] select-none">
                               NEXT · {nextColName}
                             </div>
                             {nextItems.map((ni) => {
@@ -821,23 +908,29 @@ export function BentoCanvas({
                               return (
                                 <div key={ni.id} className="flex items-center gap-1.5 text-[11.5px] leading-snug">
                                   <span
-                                    className="w-1 h-1 shrink-0"
+                                    className="w-1 h-1 shrink-0 select-none"
                                     style={{ background: isInk ? '#ECF0F4' : tMeta.color }}
                                   />
-                                  <span className="truncate">{ni.title || '未命名条目'}</span>
+                                  <span
+                                    data-text-content="1"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="truncate select-text cursor-text"
+                                  >
+                                    {ni.title || '未命名条目'}
+                                  </span>
                                 </div>
                               );
                             })}
                           </div>
                         ) : !nextColName && box.h >= 2 ? (
-                          <div className="text-[11px] font-semibold text-[#2A7A68] pt-0.5">
+                          <div className="text-[11px] font-semibold text-[#2A7A68] pt-0.5 select-none">
                             全部完成 ✓
                           </div>
                         ) : null}
                       </div>
 
                       {box.h >= 2 && (
-                        <div className="shrink-0 flex items-center justify-between pt-1.5 border-t border-[var(--hairline)] card-divider text-[9.5px] nolan-label muted-text text-[var(--muted-foreground)]">
+                        <div className="shrink-0 flex items-center justify-between pt-1.5 border-t border-[var(--hairline)] card-divider text-[9.5px] nolan-label muted-text text-[var(--muted-foreground)] select-none cursor-pointer">
                           <span>WORKSPACE</span>
                           <span>点击展开 ↗</span>
                         </div>
@@ -847,46 +940,151 @@ export function BentoCanvas({
                     <div className="px-4 py-3 flex-1 flex flex-col gap-1 overflow-y-auto card-scroll">
                       <div className="space-y-1">
                         {lines.map((line, idx) => {
-                          const unchecked = line.match(/^\s*-\s*\[ \]\s*(.*)$/);
+                          const isEditingThisLine = inlineEdit?.cardId === card.id && inlineEdit.lineIdx === idx;
+                          const unchecked = line.match(/^(\s*-\s*\[ \]\s*)(.*)$/);
                           if (unchecked) {
                             return (
-                              <div
-                                key={idx}
-                                data-check="1"
-                                onClick={(e) => toggleChecklistLine(e, card, idx)}
-                                className="flex items-start gap-2.5 py-0.5 cursor-pointer"
-                              >
-                                <span className="check-box" />
-                                <span className="text-[12.5px] leading-snug break-words">{unchecked[1]}</span>
+                              <div key={idx} className="flex items-start gap-2.5 py-0.5">
+                                <button
+                                  type="button"
+                                  data-check="1"
+                                  onClick={(e) => toggleChecklistLine(e, card, idx)}
+                                  title="切换完成状态"
+                                  className="check-box cursor-pointer"
+                                />
+                                {isEditingThisLine ? (
+                                  <textarea
+                                    ref={inlineTextareaRef}
+                                    rows={1}
+                                    data-no-drag="1"
+                                    value={inlineEdit.value}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setInlineEdit((prev) => (prev ? { ...prev, value: val } : prev));
+                                      e.target.style.height = 'auto';
+                                      e.target.style.height = `${e.target.scrollHeight}px`;
+                                    }}
+                                    onBlur={() => commitInlineEdit(card)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        commitInlineEdit(card);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        commitInlineEdit(card, true);
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 bg-current/[0.06] text-[12.5px] leading-snug rounded-[2px] px-1 -mx-1 py-0 focus:outline-none ring-1 ring-[#25548A]/50 resize-none overflow-hidden"
+                                  />
+                                ) : (
+                                  <span
+                                    data-text-content="1"
+                                    onClick={(e) => startInlineEdit(e, card, idx, unchecked[1], unchecked[2])}
+                                    title="划选可复制，单击直接编辑"
+                                    className="flex-1 min-w-0 text-[12.5px] leading-snug break-words select-text cursor-text rounded-[2px] px-1 -mx-1 hover:bg-current/[0.04] transition"
+                                  >
+                                    {unchecked[2]}
+                                  </span>
+                                )}
                               </div>
                             );
                           }
-                          const checked = line.match(/^\s*-\s*\[[xX]\]\s*(.*)$/);
+                          const checked = line.match(/^(\s*-\s*\[[xX]\]\s*)(.*)$/);
                           if (checked) {
                             return (
-                              <div
-                                key={idx}
-                                data-check="1"
-                                onClick={(e) => toggleChecklistLine(e, card, idx)}
-                                className="flex items-start gap-2.5 py-0.5 cursor-pointer opacity-45"
-                              >
-                                <span className="check-box checked">
+                              <div key={idx} className="flex items-start gap-2.5 py-0.5 opacity-45">
+                                <button
+                                  type="button"
+                                  data-check="1"
+                                  onClick={(e) => toggleChecklistLine(e, card, idx)}
+                                  title="取消完成"
+                                  className="check-box checked cursor-pointer"
+                                >
                                   <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
                                     <polyline points="20 6 9 17 4 12" />
                                   </svg>
-                                </span>
-                                <span className="text-[12.5px] leading-snug line-through break-words">{checked[1]}</span>
+                                </button>
+                                {isEditingThisLine ? (
+                                  <textarea
+                                    ref={inlineTextareaRef}
+                                    rows={1}
+                                    data-no-drag="1"
+                                    value={inlineEdit.value}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setInlineEdit((prev) => (prev ? { ...prev, value: val } : prev));
+                                      e.target.style.height = 'auto';
+                                      e.target.style.height = `${e.target.scrollHeight}px`;
+                                    }}
+                                    onBlur={() => commitInlineEdit(card)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        commitInlineEdit(card);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        commitInlineEdit(card, true);
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 bg-current/[0.06] text-[12.5px] leading-snug rounded-[2px] px-1 -mx-1 py-0 focus:outline-none ring-1 ring-[#25548A]/50 resize-none overflow-hidden"
+                                  />
+                                ) : (
+                                  <span
+                                    data-text-content="1"
+                                    onClick={(e) => startInlineEdit(e, card, idx, checked[1], checked[2])}
+                                    title="划选可复制，单击直接编辑"
+                                    className="flex-1 min-w-0 text-[12.5px] leading-snug line-through break-words select-text cursor-text rounded-[2px] px-1 -mx-1 hover:bg-current/[0.04] transition"
+                                  >
+                                    {checked[2]}
+                                  </span>
+                                )}
                               </div>
                             );
                           }
-                          if (!line.trim()) return null;
+                          if (!line.trim() && !isEditingThisLine) return null;
                           if (isMasked) {
                             return (
                               <div
                                 key={idx}
                                 className="group/line flex items-start justify-between gap-2 py-0.5 rounded-[2px] hover:bg-current/[0.05] px-1 -mx-1"
                               >
-                                <p className="text-[12.5px] font-mono leading-relaxed break-all">{line}</p>
+                                {isEditingThisLine ? (
+                                  <textarea
+                                    ref={inlineTextareaRef}
+                                    rows={1}
+                                    data-no-drag="1"
+                                    value={inlineEdit.value}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setInlineEdit((prev) => (prev ? { ...prev, value: val } : prev));
+                                      e.target.style.height = 'auto';
+                                      e.target.style.height = `${e.target.scrollHeight}px`;
+                                    }}
+                                    onBlur={() => commitInlineEdit(card)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        commitInlineEdit(card);
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        commitInlineEdit(card, true);
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 bg-current/[0.08] text-[12.5px] font-mono leading-relaxed rounded-[2px] px-1 -mx-1 focus:outline-none ring-1 ring-[#25548A]/50 resize-none overflow-hidden"
+                                  />
+                                ) : (
+                                  <p
+                                    data-text-content="1"
+                                    onClick={(e) => startInlineEdit(e, card, idx, '', line)}
+                                    title="划选可复制，单击直接编辑"
+                                    className="flex-1 min-w-0 text-[12.5px] font-mono leading-relaxed break-all select-text cursor-text"
+                                  >
+                                    {line}
+                                  </p>
+                                )}
                                 <button
                                   type="button"
                                   data-no-drag="1"
@@ -899,8 +1097,43 @@ export function BentoCanvas({
                               </div>
                             );
                           }
+                          if (isEditingThisLine) {
+                            return (
+                              <textarea
+                                key={idx}
+                                ref={inlineTextareaRef}
+                                rows={1}
+                                data-no-drag="1"
+                                value={inlineEdit.value}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setInlineEdit((prev) => (prev ? { ...prev, value: val } : prev));
+                                  e.target.style.height = 'auto';
+                                  e.target.style.height = `${e.target.scrollHeight}px`;
+                                }}
+                                onBlur={() => commitInlineEdit(card)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    commitInlineEdit(card);
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    commitInlineEdit(card, true);
+                                  }
+                                }}
+                                className="w-full bg-current/[0.06] text-[12.5px] leading-relaxed rounded-[2px] px-1 -mx-1 focus:outline-none ring-1 ring-[#25548A]/50 resize-none overflow-hidden"
+                              />
+                            );
+                          }
                           return (
-                            <p key={idx} className="text-[12.5px] muted-text text-[var(--muted-foreground)] leading-relaxed break-words">
+                            <p
+                              key={idx}
+                              data-text-content="1"
+                              onClick={(e) => startInlineEdit(e, card, idx, '', line)}
+                              title="划选可复制，单击直接编辑"
+                              className="text-[12.5px] muted-text text-[var(--muted-foreground)] leading-relaxed break-words select-text cursor-text rounded-[2px] px-1 -mx-1 hover:bg-current/[0.04] transition"
+                            >
                               {line}
                             </p>
                           );
