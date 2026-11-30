@@ -176,7 +176,7 @@ function doPost(e) {
     }
 
     if (req.action === 'snapshot') {
-      return jsonOut_({ ok: true, data: buildSnapshot_() });
+      return jsonOut_({ ok: true, data: buildSnapshot_(req.payload || {}) });
     }
     if (req.action === 'mutate') {
       return jsonOut_({ ok: true, data: handleMutate_(req.payload || {}) });
@@ -218,16 +218,26 @@ function handleGetImage_(payload) {
   };
 }
 
-function buildSnapshot_() {
+function buildSnapshot_(payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const names = Object.keys(TABLE_COLUMNS);
+  if (payload && Array.isArray(payload.tables)) {
+    payload.tables.forEach((t) => {
+      const s = String(t || '').trim();
+      if (s && s.charAt(0) !== '_' && names.indexOf(s) === -1) names.push(s);
+    });
+  }
+  ss.getSheets().forEach((sh) => {
+    const n = sh.getName();
+    if (n && n.charAt(0) !== '_' && names.indexOf(n) === -1) names.push(n);
+  });
+  const tables = {};
+  names.forEach((name) => {
+    tables[name] = readTable_(ss, name);
+  });
   return {
     generated_at: Date.now(),
-    tables: {
-      Boards: readTable_(ss, 'Boards'),
-      Cards: readTable_(ss, 'Cards'),
-      Items: readTable_(ss, 'Items'),
-      Holdings: readTable_(ss, 'Holdings'),
-    },
+    tables: tables,
   };
 }
 
@@ -257,6 +267,7 @@ function readTable_(ss, tableName) {
 function handleMutate_(payload) {
   const mutations = Array.isArray(payload.mutations) ? payload.mutations.slice(0, 100) : [];
   if (!mutations.length) return { results: [], server_time: Date.now() };
+  const dynamicSchema = (payload && typeof payload.schema === 'object' && payload.schema) || {};
 
   const lock = LockService.getScriptLock();
   lock.waitLock(25000);
@@ -282,17 +293,19 @@ function handleMutate_(payload) {
         continue;
       }
 
-      if (!TABLE_COLUMNS[m.table]) {
+      const rawCols = Array.isArray(dynamicSchema[m.table]) ? dynamicSchema[m.table] : TABLE_COLUMNS[m.table];
+      if (!rawCols || !rawCols.length || String(m.table).charAt(0) === '_') {
         results.push({ mutation_id: m.mutation_id, status: 'error', error: 'unknown table ' + m.table });
         continue;
       }
+      const allowedCols = rawCols.map((c) => String(c).trim()).filter(Boolean);
 
       if (!sheetState[m.table]) {
-        sheetState[m.table] = loadSheetState_(ss, m.table);
+        sheetState[m.table] = loadSheetState_(ss, m.table, allowedCols);
       }
 
       const st = sheetState[m.table];
-      const res = applyMutation_(st, m, iso, logRows);
+      const res = applyMutation_(st, m, iso, logRows, allowedCols);
       cache.put(cacheKey, JSON.stringify(res), 21600);
       results.push(res);
     }
@@ -321,13 +334,39 @@ function handleMutate_(payload) {
   }
 }
 
-function loadSheetState_(ss, tableName) {
+function loadSheetState_(ss, tableName, allowedCols) {
+  const cols = allowedCols || TABLE_COLUMNS[tableName] || SYSTEM_COLUMNS;
   let sheet = ss.getSheetByName(tableName);
-  if (!sheet) sheet = ensureSheet_(ss, tableName, TABLE_COLUMNS[tableName]);
+  if (!sheet) sheet = ensureSheet_(ss, tableName, cols);
   const lastRow = sheet.getLastRow();
-  const lastCol = Math.max(sheet.getLastColumn(), TABLE_COLUMNS[tableName].length);
-  const raw = lastRow >= 1 ? sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues() : [TABLE_COLUMNS[tableName]];
+  const lastCol = Math.max(sheet.getLastColumn(), cols.length);
+  const raw = lastRow >= 1 ? sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues() : [cols];
   const headers = raw[0].map((h) => String(h).trim());
+  while (headers.length > 0 && !headers[headers.length - 1]) {
+    headers.pop();
+  }
+
+  let headerAdded = false;
+  if (headers.length === 0) {
+    cols.forEach((c) => headers.push(c));
+    headerAdded = true;
+  } else {
+    cols.forEach((colName) => {
+      if (colName && headers.indexOf(colName) === -1) {
+        headers.push(colName);
+        headerAdded = true;
+      }
+    });
+  }
+
+  if (headerAdded) {
+    const hRange = sheet.getRange(1, 1, 1, headers.length);
+    hRange.setNumberFormat('@');
+    hRange.setValues([headers]);
+    hRange.setFontWeight('bold');
+    sheet.getRange(1, 1, sheet.getMaxRows(), headers.length).setNumberFormat('@');
+  }
+
   const colIndex = {};
   headers.forEach((h, idx) => {
     if (h) colIndex[h] = idx;
@@ -337,17 +376,17 @@ function loadSheetState_(ss, tableName) {
   const idToIndex = {};
   const idCol = colIndex.id;
   for (let i = 1; i < raw.length; i++) {
-    const line = raw[i].map((v) => String(v ?? ''));
+    const line = headers.map((_, cIdx) => String(raw[i][cIdx] ?? ''));
     rows.push(line);
     if (idCol !== undefined && line[idCol]) {
       idToIndex[line[idCol]] = rows.length - 1;
     }
   }
-  return { sheet: sheet, headers: headers, colIndex: colIndex, rows: rows, idToIndex: idToIndex, dirty: false };
+  return { sheet: sheet, headers: headers, colIndex: colIndex, rows: rows, idToIndex: idToIndex, dirty: headerAdded };
 }
 
-function applyMutation_(st, m, iso, logRows) {
-  const allowed = TABLE_COLUMNS[m.table];
+function applyMutation_(st, m, iso, logRows, allowedCols) {
+  const allowed = allowedCols || TABLE_COLUMNS[m.table] || SYSTEM_COLUMNS;
   const patch = m.op === 'delete' ? { deleted: 'TRUE' } : m.patch || {};
   let idx = st.idToIndex[m.row_id];
   const overwritten = {};

@@ -54,10 +54,10 @@ class GasBackend implements Backend {
   }
 
   snapshot() {
-    return this.call<Snapshot>('snapshot', null);
+    return this.call<Snapshot>('snapshot', { tables: Object.keys(TABLE_COLUMNS) });
   }
   mutate(mutations: Mutation[]) {
-    return this.call<MutateResponse>('mutate', { mutations });
+    return this.call<MutateResponse>('mutate', { mutations, schema: TABLE_COLUMNS });
   }
   uploadImage(req: UploadImageRequest) {
     return this.call<{ file_id: string }>('uploadImage', req);

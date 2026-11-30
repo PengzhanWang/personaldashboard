@@ -13,12 +13,11 @@
 1. **严格 \$0 成本**：不引入收费服务或需要绑卡的功能（如 Cloudflare Access）。
 2. **无外部 CDN**：生产环境 CSP 为 `default-src 'self'`，字体使用本地打包的 `@fontsource/montserrat`。
 3. **数据向后兼容**：
-   - `shared/schema.ts` 与 `gas/Code.gs` 中的 `TABLE_COLUMNS` 必须手动保持完全一致。
+   - `shared/schema.ts` 与 `gas/Code.gs` 中的 `TABLE_COLUMNS` 保持同步；同时 `gas/Code.gs` 已支持从 HMAC 签名的 Worker 请求动态接收 `schema` 自动建表/加列，因此一旦部署过动态版 `Code.gs`，后续仅增删表或列无需再手动重部署 Apps Script。
    - `CardFinish` 的 5 个 ID（`default | warm | sage | mist | ink`）保持不变。
-   - 修改 `gas/Code.gs` 后，用户需要在 Google Sheets → 扩展程序 → Apps 脚本 → **部署 → 管理部署 → 编辑 → 版本选「新版本」→ 部署**（以保持 `/exec` URL 不变）。
 4. **隐私规则**：只针对账号密码类卡片保留「默认隐藏内容（`layout_json.masked`）」功能；后续新功能不再考虑「公司模式」。
 5. **沟通语言**：默认使用中文回复，保持简洁。
-6. **自动提交**：每次完成代码修改并验证通过后，默认自动 `git commit` 并 `git push` 到 `main` 分支。
+6. **自动部署与提交**：每次完成代码修改并验证通过后，默认自动执行 `npm run deploy`（直接发布到线上 Cloudflare Workers）并 `git commit` + `git push` 到 `main` 分支。
 
 ## 3. 视觉规范（Dunkirk Sea-Mist + Nolan/Gotham）
 - 颜色 Token 定义在 `src/index.css`：
