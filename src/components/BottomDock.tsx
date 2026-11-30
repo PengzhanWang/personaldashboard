@@ -136,7 +136,7 @@ export function BottomDock({
           className="nolan-label px-3.5 py-2 rounded-[2px] text-[10px] font-semibold text-[#0F1E30] hover:bg-[#2A7A68] hover:text-white transition flex items-center gap-1.5 cursor-pointer"
         >
           <span className="w-1.5 h-1.5 bg-[#2A7A68] inline-block" />
-          <span>投资 INVEST</span>
+          <span>资产 ASSETS</span>
         </button>
       </div>
     </div>

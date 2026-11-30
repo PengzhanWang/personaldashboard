@@ -49,6 +49,7 @@ export const TABLE_COLUMNS: Record<TableName, readonly string[]> = {
     'platform',
     'sort',
     'note',
+    'market_price',
   ],
 };
 
@@ -263,9 +264,9 @@ export function parseCardLayout(raw?: string): CardLayout {
   }
 }
 
-// ---- Portfolio / Investment types & helpers ----
+// ---- Portfolio / Personal Asset types & helpers ----
 
-export type AssetType = 'fund' | 'gold' | 'us' | 'cn';
+export type AssetType = 'cash' | 'wealth' | 'fund' | 'gold' | 'us' | 'cn' | 'debt';
 export type CurrencyCode = 'CNY' | 'USD';
 
 export const ASSET_TYPES: {
@@ -275,12 +276,36 @@ export const ASSET_TYPES: {
   unit: string;
   currency: CurrencyCode;
   color: string;
+  /** Whether this class is priced by live market quotes by default. */
+  marketQuoted: boolean;
+  /** Whether this class subtracts from net worth as a liability. */
+  isLiability?: boolean;
 }[] = [
-  { id: 'fund', label: '场外基金', short: 'FUND', unit: '份', currency: 'CNY', color: '#25548A' },
-  { id: 'gold', label: '黄金', short: 'GOLD', unit: '克', currency: 'CNY', color: '#C48A2C' },
-  { id: 'us', label: '美股', short: 'US', unit: '股', currency: 'USD', color: '#2A7A68' },
-  { id: 'cn', label: 'A股 / ETF', short: 'CN', unit: '股', currency: 'CNY', color: '#7C4D8B' },
+  { id: 'cash', label: '现金 / 活期', short: 'CASH', unit: '元', currency: 'CNY', color: '#4A7C9B', marketQuoted: false },
+  { id: 'wealth', label: '稳健理财', short: 'WEALTH', unit: '元', currency: 'CNY', color: '#5B6E9C', marketQuoted: false },
+  { id: 'fund', label: '基金', short: 'FUND', unit: '份', currency: 'CNY', color: '#25548A', marketQuoted: true },
+  { id: 'gold', label: '黄金', short: 'GOLD', unit: '克', currency: 'CNY', color: '#C48A2C', marketQuoted: true },
+  { id: 'us', label: '美股', short: 'US', unit: '股', currency: 'USD', color: '#2A7A68', marketQuoted: true },
+  { id: 'cn', label: 'A股 / ETF', short: 'CN', unit: '股', currency: 'CNY', color: '#7C4D8B', marketQuoted: true },
+  { id: 'debt', label: '负债 / 应还', short: 'DEBT', unit: '元', currency: 'CNY', color: '#B84A39', marketQuoted: false, isLiability: true },
 ];
+
+export const VALID_ASSET_TYPES = new Set<AssetType>(['cash', 'wealth', 'fund', 'gold', 'us', 'cn', 'debt']);
+
+export function isValidAssetType(value?: string): value is AssetType {
+  return Boolean(value && VALID_ASSET_TYPES.has(value as AssetType));
+}
+
+export function isManualSymbol(symbol?: string): boolean {
+  const s = (symbol || '').trim().toUpperCase();
+  return !s || s === 'MANUAL' || s === 'CASH' || s === 'WEALTH' || s === 'DEBT';
+}
+
+export function isLiveQuotedHolding(assetType: AssetType, symbol?: string): boolean {
+  if (assetType === 'cash' || assetType === 'wealth' || assetType === 'debt') return false;
+  if (assetType === 'gold') return true;
+  return !isManualSymbol(symbol);
+}
 
 export interface QuoteItem {
   key: string;
@@ -308,10 +333,13 @@ export interface QuoteResponse {
 
 export interface NavPoint {
   date: string;
+  /** 净资产（总资产 - 总负债，折合人民币） */
   total_cny: number;
+  /** 投资类资产累计投入本金（折合人民币） */
   cost_cny: number;
+  /** 投资类资产累计盈亏（折合人民币） */
   pnl_cny: number;
-  by_card?: Record<string, { total_cny: number; cost_cny: number }>;
+  by_card?: Record<string, { total_cny: number; cost_cny: number; pnl_cny?: number }>;
 }
 
 export interface NavHistoryResponse {
@@ -324,8 +352,12 @@ export function inferCurrency(assetType: AssetType): CurrencyCode {
 
 export function normalizeHoldingSymbol(raw: string, assetType: AssetType): string {
   const s = raw.trim();
+  if (assetType === 'cash') return 'CASH';
+  if (assetType === 'wealth') return 'WEALTH';
+  if (assetType === 'debt') return 'DEBT';
   if (!s) return assetType === 'gold' ? 'AU9999' : '';
   const upper = s.toUpperCase();
+  if (upper === 'MANUAL') return 'MANUAL';
 
   if (assetType === 'gold') {
     if (upper === 'XAU' || upper === 'XAUUSD') return 'XAU';

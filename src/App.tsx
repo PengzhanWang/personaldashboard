@@ -306,6 +306,7 @@ function CanvasShell() {
             name: h.name || '',
             quantity: h.quantity || '0',
             cost_price: h.cost_price || '0',
+            market_price: h.market_price || '',
             currency: h.currency || 'CNY',
             platform: h.platform || '',
             sort: h.sort || '0',
@@ -321,8 +322,8 @@ function CanvasShell() {
     const bId = await ensureBoardExists();
     const newId = await upsertRow('Cards', {
       board_id: bId,
-      tag: 'INVEST',
-      title: '投资监控',
+      tag: 'ASSETS',
+      title: '个人资产管理',
       finish: 'default',
       layout_json: JSON.stringify({
         x: 0,
@@ -338,7 +339,7 @@ function CanvasShell() {
       sensitive: 'FALSE',
     });
     setWorkspaceCardId(newId);
-    showToast('已创建投资看板模块');
+    showToast('已创建个人资产管理模块');
   }
 
   async function handleUploadImageCard(file: File) {

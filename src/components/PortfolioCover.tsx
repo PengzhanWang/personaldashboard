@@ -38,18 +38,24 @@ export function PortfolioCover({
   const scheme = layout.color_scheme || 'intl';
 
   const navSeries = useMemo(() => {
-    const full = cardNavSeries(navPoints, card.id, summary.total_market_cny, summary.total_cost_cny);
+    const full = cardNavSeries(
+      navPoints,
+      card.id,
+      summary.net_worth_cny,
+      summary.invested_cost_cny,
+      summary.total_pnl_cny,
+    );
     return full.length > 30 ? full.slice(full.length - 30) : full;
-  }, [navPoints, card.id, summary.total_market_cny, summary.total_cost_cny]);
+  }, [navPoints, card.id, summary.net_worth_cny, summary.invested_cost_cny, summary.total_pnl_cny]);
 
   if (cardHoldings.length === 0) {
     return (
       <div className="px-4 py-3 flex-1 flex flex-col items-center justify-center text-center gap-1.5 select-none">
         <span className="nolan-label text-[10px] font-semibold muted-text text-[var(--muted-foreground)]">
-          PORTFOLIO READY
+          ASSETS READY
         </span>
         <p className="text-xs muted-text text-[var(--muted-foreground)]">
-          点击展开工作台，添加或批量粘贴基金 / 黄金 / 美股 / A股持仓 ↗
+          点击展开个人资产工作台，录入现金 / 理财 / 基金 / 黄金 / 美股 / 负债 ↗
         </p>
       </div>
     );
@@ -62,19 +68,26 @@ export function PortfolioCover({
     sparkValues.length >= 2 ? sparkValues[sparkValues.length - 1] - sparkValues[0] : summary.total_pnl_cny;
   const sparkStroke = pnlColor(curveDelta, scheme, isInk);
   const activeAllocations = summary.allocations.filter((a) => a.market_value_cny > 0);
+  const topPlatforms = summary.platform_allocations.filter((p) => p.gross_assets_cny > 0);
 
   return (
     <div className="px-4 py-2.5 flex-1 min-h-0 flex flex-col justify-between gap-2 overflow-hidden select-none">
       <div className="flex-1 min-h-0 overflow-hidden flex flex-col gap-2">
-        {/* Hero Net Worth + Today / Cumulative PnL */}
+        {/* Hero Net Worth + Today / Invest PnL */}
         <div className="flex items-end justify-between gap-2 flex-wrap">
           <div className="min-w-0">
             <div className="nolan-label text-[8.5px] muted-text text-[var(--muted-foreground)]">
-              TOTAL VALUE (CNY)
+              NET WORTH (CNY)
             </div>
             <div className="font-mono text-lg sm:text-xl font-bold tracking-tight leading-tight truncate">
-              {formatMoney(summary.total_market_cny, 'CNY', hideAmounts)}
+              {formatMoney(summary.net_worth_cny, 'CNY', hideAmounts)}
             </div>
+            {summary.total_debt_cny > 0 && (
+              <div className="font-mono text-[10px] muted-text text-[var(--muted-foreground)] truncate">
+                总资产 {formatMoney(summary.total_assets_cny, 'CNY', hideAmounts, true)} · 负债 -
+                {formatMoney(summary.total_debt_cny, 'CNY', hideAmounts, true)}
+              </div>
+            )}
           </div>
 
           <div className="text-right font-mono leading-tight shrink-0">
@@ -83,7 +96,7 @@ export function PortfolioCover({
               {formatPct(summary.today_pnl_pct)}
             </div>
             <div className="text-[10.5px] mt-0.5" style={{ color: totalColor }}>
-              累计 {hideAmounts ? '' : `${formatSignedMoney(summary.total_pnl_cny, 'CNY')} · `}
+              投资 {hideAmounts ? '' : `${formatSignedMoney(summary.total_pnl_cny, 'CNY')} · `}
               {formatPct(summary.total_pnl_pct)}
             </div>
           </div>
@@ -126,36 +139,36 @@ export function PortfolioCover({
             <SparklineSvg
               values={sparkValues}
               strokeColor={sparkStroke}
-              height={boxH >= 3 ? 40 : 26}
+              height={boxH >= 3 ? 38 : 26}
               darkSurface={isInk}
             />
           </div>
         )}
 
-        {/* Top Holdings Preview on tall cards (h >= 4) */}
-        {boxH >= 4 && summary.holdings.length > 0 && (
+        {/* Platform Accounts Preview on tall cards (h >= 4) */}
+        {boxH >= 4 && topPlatforms.length > 0 && (
           <div className="space-y-1 pt-1 border-t border-[var(--hairline)] card-divider">
-            {[...summary.holdings]
-              .sort((a, b) => b.market_value_cny - a.market_value_cny)
-              .slice(0, boxH >= 5 ? 4 : 2)
-              .map((h) => (
-                <div key={h.row.id} className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="truncate font-medium">{h.name}</span>
-                  <div className="flex items-center gap-2 shrink-0 font-mono text-[10.5px]">
-                    <span className="opacity-70">{h.weight_pct.toFixed(1)}%</span>
-                    <span style={{ color: pnlColor(h.day_change_pct, scheme, isInk) }}>
-                      {formatPct(h.day_change_pct)}
-                    </span>
-                  </div>
+            {topPlatforms.slice(0, boxH >= 5 ? 4 : 2).map((p) => (
+              <div key={p.platform} className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 truncate font-medium">
+                  <span className="w-1.5 h-1.5 shrink-0" style={{ background: p.color }} />
+                  <span className="truncate">{p.platform}</span>
+                </span>
+                <div className="flex items-center gap-2 shrink-0 font-mono text-[10.5px]">
+                  <span className="opacity-70">{p.weight_pct.toFixed(1)}%</span>
+                  <span className="font-semibold">{formatMoney(p.net_cny, 'CNY', hideAmounts, true)}</span>
                 </div>
-              ))}
+              </div>
+            ))}
           </div>
         )}
       </div>
 
       {boxH >= 2 && (
         <div className="shrink-0 flex items-center justify-between pt-1.5 border-t border-[var(--hairline)] card-divider text-[9.5px] nolan-label muted-text text-[var(--muted-foreground)]">
-          <span>30D NAV · {cardHoldings.length} POSITIONS</span>
+          <span>
+            {topPlatforms.length} ACCOUNTS · {cardHoldings.length} ITEMS
+          </span>
           <span>点击展开 ↗</span>
         </div>
       )}

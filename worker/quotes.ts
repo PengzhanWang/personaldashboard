@@ -3,6 +3,8 @@ import { getBackend } from './backend';
 import {
   inferAssetFromInput,
   inferCurrency,
+  isLiveQuotedHolding,
+  isValidAssetType,
   normalizeHoldingSymbol,
   type AssetType,
   type NavPoint,
@@ -750,9 +752,9 @@ export async function recordPortfolioNavSnapshot(env: Env, forceQuotes = false):
   const reqSymbols: RequestedSymbol[] = [];
   const seen = new Set<string>();
   for (const h of holdings) {
-    const type = (['fund', 'gold', 'us', 'cn'].includes(h.asset_type) ? h.asset_type : 'fund') as AssetType;
+    const type: AssetType = isValidAssetType(h.asset_type) ? h.asset_type : 'fund';
     const sym = normalizeHoldingSymbol(h.symbol || '', type);
-    if (!sym) continue;
+    if (!isLiveQuotedHolding(type, sym) || !sym) continue;
     const key = `${type}:${sym}`;
     if (!seen.has(key)) {
       seen.add(key);
@@ -762,39 +764,61 @@ export async function recordPortfolioNavSnapshot(env: Env, forceQuotes = false):
 
   const { quotes, fx } = await fetchQuotesWithCache(env, reqSymbols, forceQuotes);
 
-  let totalCny = 0;
-  let costCny = 0;
-  const byCard: Record<string, { total_cny: number; cost_cny: number }> = {};
+  let netWorthCny = 0;
+  let investCostCny = 0;
+  let investPnlCny = 0;
+  const byCard: Record<string, { total_cny: number; cost_cny: number; pnl_cny: number }> = {};
 
   for (const h of holdings) {
-    const type = (['fund', 'gold', 'us', 'cn'].includes(h.asset_type) ? h.asset_type : 'fund') as AssetType;
+    const type: AssetType = isValidAssetType(h.asset_type) ? h.asset_type : 'fund';
     const sym = normalizeHoldingSymbol(h.symbol || '', type);
     const qty = parseFloat(h.quantity || '0') || 0;
     const costPrice = parseFloat(h.cost_price || '0') || 0;
+    const manualPrice = parseFloat(h.market_price || '0') || 0;
     if (qty <= 0) continue;
 
-    const q = quotes[`${type}:${sym}`];
     const currency = h.currency === 'USD' || type === 'us' ? 'USD' : 'CNY';
     const rate = currency === 'USD' ? fx.USD_CNY : 1;
-    const unitPrice = q && q.ok && q.price > 0 ? q.price : costPrice;
+    const bucket = (byCard[h.card_id] ||= { total_cny: 0, cost_cny: 0, pnl_cny: 0 });
+
+    if (type === 'cash') {
+      const valCny = qty * rate;
+      netWorthCny += valCny;
+      bucket.total_cny = roundNum(bucket.total_cny + valCny, 2);
+      continue;
+    }
+
+    if (type === 'debt') {
+      const debtCny = qty * rate;
+      netWorthCny -= debtCny;
+      bucket.total_cny = roundNum(bucket.total_cny - debtCny, 2);
+      continue;
+    }
+
+    const q = isLiveQuotedHolding(type, sym) && sym ? quotes[`${type}:${sym}`] : undefined;
+    const unitPrice =
+      q && q.ok && q.price > 0 ? q.price : manualPrice > 0 ? manualPrice : costPrice;
+    const effectiveCost = costPrice > 0 ? costPrice : unitPrice;
 
     const mkt = qty * unitPrice * rate;
-    const cst = qty * costPrice * rate;
+    const cst = qty * effectiveCost * rate;
+    const pnl = mkt - cst;
 
-    totalCny += mkt;
-    costCny += cst;
+    netWorthCny += mkt;
+    investCostCny += cst;
+    investPnlCny += pnl;
 
-    const bucket = (byCard[h.card_id] ||= { total_cny: 0, cost_cny: 0 });
     bucket.total_cny = roundNum(bucket.total_cny + mkt, 2);
     bucket.cost_cny = roundNum(bucket.cost_cny + cst, 2);
+    bucket.pnl_cny = roundNum(bucket.pnl_cny + pnl, 2);
   }
 
   const date = effectiveTradingDate();
   const point: NavPoint = {
     date,
-    total_cny: roundNum(totalCny, 2),
-    cost_cny: roundNum(costCny, 2),
-    pnl_cny: roundNum(totalCny - costCny, 2),
+    total_cny: roundNum(netWorthCny, 2),
+    cost_cny: roundNum(investCostCny, 2),
+    pnl_cny: roundNum(investPnlCny, 2),
     by_card: byCard,
   };
 

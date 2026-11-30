@@ -1,11 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import {
-  formatMoney,
-  formatPct,
-  pnlColor,
-  type AssetAllocationItem,
-} from '../lib/portfolio';
+import { useMemo, useState } from 'react';
+import { formatMoney, formatPct, pnlColor } from '../lib/portfolio';
 import type { PortfolioColorScheme } from '../../shared/schema';
+
+export interface DonutSlice {
+  id: string;
+  label: string;
+  color: string;
+  count: number;
+  value_cny: number;
+  weight_pct: number;
+  subtitle?: string;
+}
 
 export function SparklineSvg({
   values,
@@ -78,15 +83,17 @@ export function SparklineSvg({
 }
 
 export function AllocationDonut({
-  allocations,
-  totalMarketCny,
+  slices,
+  totalValueCny,
   hideAmounts,
+  centerLabel = 'ASSETS',
 }: {
-  allocations: AssetAllocationItem[];
-  totalMarketCny: number;
+  slices: DonutSlice[];
+  totalValueCny: number;
   hideAmounts: boolean;
+  centerLabel?: string;
 }) {
-  const active = allocations.filter((a) => a.market_value_cny > 0);
+  const active = slices.filter((a) => a.value_cny > 0);
   const r = 42;
   const cx = 56;
   const cy = 56;
@@ -105,7 +112,7 @@ export function AllocationDonut({
             accPct += a.weight_pct;
             return (
               <circle
-                key={a.asset_type}
+                key={a.id}
                 cx={cx}
                 cy={cy}
                 r={r}
@@ -119,7 +126,7 @@ export function AllocationDonut({
           })}
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
-          <span className="nolan-label text-[8.5px] text-[var(--muted-foreground)]">ASSETS</span>
+          <span className="nolan-label text-[8.5px] text-[var(--muted-foreground)]">{centerLabel}</span>
           <span className="font-mono text-[11px] font-bold text-[#0F1E30]">
             {active.reduce((s, a) => s + a.count, 0)} 项
           </span>
@@ -127,18 +134,18 @@ export function AllocationDonut({
       </div>
 
       <div className="flex-1 min-w-0 space-y-1.5 text-xs">
-        {allocations.map((a) => (
-          <div key={a.asset_type} className="flex items-center justify-between gap-2">
+        {(active.length > 0 ? active : slices).map((a) => (
+          <div key={a.id} className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="w-2 h-2 shrink-0 rounded-[1px]" style={{ background: a.color }} />
               <span className="truncate font-medium text-[#0F1E30]">{a.label}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
               <span className="text-[var(--muted-foreground)]">
-                {totalMarketCny > 0 ? `${a.weight_pct.toFixed(1)}%` : '0.0%'}
+                {totalValueCny > 0 ? `${a.weight_pct.toFixed(1)}%` : '0.0%'}
               </span>
               <span className="font-semibold text-[#0F1E30] w-20 text-right">
-                {formatMoney(a.market_value_cny, 'CNY', hideAmounts, true)}
+                {formatMoney(a.value_cny, 'CNY', hideAmounts, true)}
               </span>
             </div>
           </div>
@@ -213,7 +220,7 @@ export function NavHistoryChart({
                 metric === m ? 'bg-[#0F1E30] text-white' : 'bg-white text-[var(--muted-foreground)] hover:text-[#0F1E30]'
               }`}
             >
-              {m === 'total' ? '总市值' : '累计盈亏'}
+              {m === 'total' ? '净资产' : '投资盈亏'}
             </button>
           ))}
         </div>
@@ -241,7 +248,7 @@ export function NavHistoryChart({
             <span className="font-bold text-[#0F1E30]">
               {formatMoney(activePoint.val, 'CNY', hideAmounts)}
             </span>
-            {activePoint.pt.cost_cny > 0 && (
+            {metric === 'pnl' && activePoint.pt.cost_cny > 0 && (
               <span
                 style={{
                   color: pnlColor(
@@ -259,7 +266,7 @@ export function NavHistoryChart({
 
       {sliced.length === 0 ? (
         <div className="h-32 border border-dashed border-[var(--hairline-strong)] rounded-[2px] bg-[#ECF0F4]/40 flex items-center justify-center text-[11px] text-[var(--muted-foreground)]">
-          添加持仓后自动生成每日净值曲线
+          添加资产账户后自动生成每日净资产曲线
         </div>
       ) : (
         <svg

@@ -521,7 +521,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const quoteKeysSig = useMemo(() => {
     const keys = Array.from(new Set(holdings.map(holdingQuoteKey).filter(Boolean))).sort();
-    return keys.join(',');
+    const hasUsd = holdings.some((h) => h.currency === 'USD');
+    return keys.length > 0 ? keys.join(',') : hasUsd || holdings.length > 0 ? '__fx__' : '';
   }, [holdings]);
 
   const holdingsRef = useRef<Row[]>(holdings);
@@ -530,8 +531,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const refreshQuotes = useCallback(
     async (force = false) => {
       if (authState !== 'authed' || !navigator.onLine) return;
+      if (!holdingsRef.current.length) return;
       const keys = Array.from(new Set(holdingsRef.current.map(holdingQuoteKey).filter(Boolean)));
-      if (!keys.length) return;
       setQuotesLoading(true);
       try {
         const res = await apiGetQuotes(keys, force);

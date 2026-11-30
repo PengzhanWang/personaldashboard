@@ -47,6 +47,7 @@ const TABLE_COLUMNS = {
     'platform',
     'sort',
     'note',
+    'market_price',
   ]),
 };
 
