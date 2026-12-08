@@ -193,6 +193,97 @@ async function fetchTencentQuotes(
   return out;
 }
 
+async function fetchYahooUsQuotes(
+  items: { key: string; symbol: string }[],
+): Promise<Map<string, QuoteItem>> {
+  const out = new Map<string, QuoteItem>();
+  if (!items.length) return out;
+
+  await Promise.all(
+    items.map(async (item) => {
+      const yahooSym = item.symbol.trim().toUpperCase().replace(/\./g, '-');
+      if (!yahooSym) return;
+      try {
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+          yahooSym,
+        )}?interval=1d&range=1d&includePrePost=true`;
+        const res = await fetch(url, {
+          headers: { 'User-Agent': UA, Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          chart?: {
+            result?: {
+              meta?: {
+                shortName?: string;
+                longName?: string;
+                regularMarketPrice?: number;
+                regularMarketTime?: number;
+                regularMarketChangePercent?: number;
+                chartPreviousClose?: number;
+                previousClose?: number;
+                fulldayPrice?: number;
+                fulldayChange?: number;
+                fulldayChangePercent?: number;
+              };
+            }[];
+          };
+        };
+        const meta = json?.chart?.result?.[0]?.meta;
+        if (!meta) return;
+
+        const hasFullday = typeof meta.fulldayPrice === 'number' && meta.fulldayPrice > 0;
+        const regPrice = typeof meta.regularMarketPrice === 'number' ? meta.regularMarketPrice : 0;
+        const price = hasFullday ? meta.fulldayPrice! : regPrice;
+        if (!Number.isFinite(price) || price <= 0) return;
+
+        const prevCloseRaw = meta.chartPreviousClose ?? meta.previousClose ?? regPrice ?? price;
+        const prevClose = Number.isFinite(prevCloseRaw) && prevCloseRaw > 0 ? prevCloseRaw : price;
+
+        const change =
+          hasFullday && typeof meta.fulldayChange === 'number' && Number.isFinite(meta.fulldayChange)
+            ? meta.fulldayChange
+            : price - prevClose;
+        const changePct =
+          hasFullday && typeof meta.fulldayChangePercent === 'number' && Number.isFinite(meta.fulldayChangePercent)
+            ? meta.fulldayChangePercent
+            : prevClose > 0
+              ? ((price - prevClose) / prevClose) * 100
+              : 0;
+
+        const isExtended = hasFullday && regPrice > 0 && Math.abs(price - regPrice) > 1e-6;
+        const tsMs = isExtended
+          ? Date.now()
+          : typeof meta.regularMarketTime === 'number' && meta.regularMarketTime > 0
+            ? meta.regularMarketTime * 1000
+            : Date.now();
+        const updatedAt = new Date(tsMs + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 16);
+
+        const name = (meta.shortName || meta.longName || item.symbol).trim();
+        out.set(item.key, {
+          key: item.key,
+          asset_type: 'us',
+          symbol: item.symbol,
+          name,
+          price: roundNum(price, 4),
+          prev_close: roundNum(prevClose, 4),
+          change: roundNum(change, 4),
+          change_pct: roundNum(changePct, 2),
+          currency: 'USD',
+          updated_at: updatedAt,
+          price_source: 'live',
+          ok: true,
+        });
+      } catch {
+        // fallback to Tencent handled by caller
+      }
+    }),
+  );
+
+  return out;
+}
+
 async function fetchGoldQuotes(
   items: { key: string; symbol: string }[],
   usdCny: number,
@@ -632,13 +723,19 @@ export async function fetchQuotesWithCache(
   }
 
   if (misses.length > 0) {
-    const cnUsTasks = misses
-      .filter((t): t is ConcreteTask & { asset_type: 'cn' | 'us' } => t.asset_type === 'cn' || t.asset_type === 'us')
+    const cnTasks = misses
+      .filter((t): t is ConcreteTask & { asset_type: 'cn' } => t.asset_type === 'cn')
       .map((t) => ({
         key: t.canonicalKey,
         asset_type: t.asset_type,
         symbol: t.symbol,
-        queryCode: t.asset_type === 'cn' ? cnTencentCode(t.symbol) : `us${t.symbol}`,
+        queryCode: cnTencentCode(t.symbol),
+      }));
+    const usTasks = misses
+      .filter((t) => t.asset_type === 'us')
+      .map((t) => ({
+        key: t.canonicalKey,
+        symbol: t.symbol,
       }));
     const goldTasks = misses
       .filter((t) => t.asset_type === 'gold')
@@ -647,13 +744,31 @@ export async function fetchQuotesWithCache(
       .filter((t) => t.asset_type === 'fund')
       .map((t) => ({ key: t.canonicalKey, symbol: t.symbol }));
 
-    const [cnUsRes, goldRes, fundRes] = await Promise.all([
-      fetchTencentQuotes(cnUsTasks),
+    const [cnRes, usYahooRes, goldRes, fundRes] = await Promise.all([
+      fetchTencentQuotes(cnTasks),
+      fetchYahooUsQuotes(usTasks),
       fetchGoldQuotes(goldTasks, fx.USD_CNY),
       fetchFundQuotes(fundTasks),
     ]);
 
-    const freshItems: QuoteItem[] = [...cnUsRes.values(), ...goldRes.values(), ...fundRes.values()];
+    // Fallback to Tencent for any US symbol that Yahoo failed to resolve
+    const usFallbackTasks = usTasks
+      .filter((t) => !usYahooRes.has(t.key))
+      .map((t) => ({
+        key: t.key,
+        asset_type: 'us' as const,
+        symbol: t.symbol,
+        queryCode: `us${t.symbol}`,
+      }));
+    const usFallbackRes = usFallbackTasks.length ? await fetchTencentQuotes(usFallbackTasks) : new Map<string, QuoteItem>();
+
+    const freshItems: QuoteItem[] = [
+      ...cnRes.values(),
+      ...usYahooRes.values(),
+      ...usFallbackRes.values(),
+      ...goldRes.values(),
+      ...fundRes.values(),
+    ];
     await Promise.all(
       freshItems.map(async (item) => {
         resolvedMap.set(item.key, item);
