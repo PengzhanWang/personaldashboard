@@ -154,8 +154,10 @@ export async function buildReadonlyDashboard(
       .filter((c) => c.board_id === b.id)
       .map((c) => {
         const layout = parseCardLayout(c.layout_json);
-        const isSensitive = boardSensitive || c.sensitive === 'TRUE' || Boolean(layout.masked);
-        const redacted = isSensitive && !opts.includeSensitive;
+        const isMasked = Boolean(layout.masked);
+        const isSensitive = boardSensitive || c.sensitive === 'TRUE' || isMasked;
+        // Only password/masked cards are redacted by default; portfolio holdings remain readable
+        const redacted = isMasked && !opts.includeSensitive;
         const kind = layout.kind === 'portfolio' ? 'portfolio' : layout.columns?.length ? 'project' : 'note';
         const items = redacted
           ? []
@@ -166,12 +168,13 @@ export async function buildReadonlyDashboard(
           title: c.title || '',
           kind,
           sensitive: isSensitive,
+          masked: isMasked,
           redacted,
           content: redacted ? '[已隐藏敏感内容]' : c.content_md || '',
           links: redacted ? [] : parseCardLinks(c.links_json),
           columns: layout.columns || [],
           items,
-          holdings: redacted ? [] : holdingsByCard.get(c.id) || [],
+          holdings: holdingsByCard.get(c.id) || [],
           updated_at: c.updated_at || '',
         };
       });
