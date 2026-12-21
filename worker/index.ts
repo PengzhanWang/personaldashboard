@@ -11,7 +11,7 @@ import {
 } from './auth';
 import { getBackend } from './backend';
 import { getIbkrStatus, saveIbkrConfig, syncIbkrHoldings } from './ibkr';
-import { buildReadonlyDashboard } from './readonly';
+import { buildReadonlyDashboard, normalizeExternalMutations, type ExternalEditInput } from './readonly';
 import {
   fetchQuotesWithCache,
   getNavHistory,
@@ -78,43 +78,35 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-async function handleApi(req: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const secure = url.protocol === 'https:';
+async function handleExternalApi(
+  req: Request,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response | null> {
   const path = url.pathname;
+  const isRead = (path === '/api/readonly/dashboard' || path === '/api/muse/dashboard') && req.method === 'GET';
+  const isWrite = path === '/api/muse/mutate' && req.method === 'POST';
+  if (!isRead && !isWrite) return null;
 
-  if (req.method !== 'GET' && req.headers.get('X-LifeOS') !== '1') {
-    return json({ error: 'missing X-LifeOS header' }, { status: 403 });
+  const ip = req.headers.get('CF-Connecting-IP') || 'local';
+  if (await isRateLimited(env, ip)) {
+    return json({ error: 'rate limited' }, { status: 429 });
   }
 
-  if (path === '/api/login' && req.method === 'POST') {
-    const ip = req.headers.get('CF-Connecting-IP') || 'local';
-    if (await isRateLimited(env, ip)) return json({ error: '尝试次数过多，请 15 分钟后再试' }, { status: 429 });
-    const body = (await req.json().catch(() => ({}))) as { password?: string; device?: Device };
-    if (!(await passwordMatches(body.password || '', env.APP_PASSWORD))) {
-      await recordLoginFailure(env, ip);
-      return json({ error: '密码错误' }, { status: 401 });
-    }
-    const device: Device = body.device === 'work' ? 'work' : 'personal';
-    return json({ ok: true, device }, { headers: { 'Set-Cookie': await createSessionCookie(env, device, secure) } });
-  }
+  const authHeader = req.headers.get('Authorization') || '';
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const token = (bearerMatch?.[1] || req.headers.get('X-API-Key') || '').trim();
 
-  if (path === '/api/logout' && req.method === 'POST') {
-    return json({ ok: true }, { headers: { 'Set-Cookie': clearSessionCookie(secure) } });
-  }
-
-  // External read-only API (Bearer token / X-API-Key), strictly GET-only
-  if (path === '/api/readonly/dashboard' && req.method === 'GET') {
-    if (!env.READONLY_API_TOKEN) {
-      return json({ error: 'readonly api not configured' }, { status: 503 });
+  if (isRead) {
+    if (!env.READONLY_API_TOKEN && !env.MUSE_API_TOKEN) {
+      return json({ error: 'external api not configured' }, { status: 503 });
     }
-    const ip = req.headers.get('CF-Connecting-IP') || 'local';
-    if (await isRateLimited(env, ip)) {
-      return json({ error: 'rate limited' }, { status: 429 });
-    }
-    const authHeader = req.headers.get('Authorization') || '';
-    const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-    const token = (bearerMatch?.[1] || req.headers.get('X-API-Key') || '').trim();
-    if (!token || !(await passwordMatches(token, env.READONLY_API_TOKEN))) {
+    const ok =
+      Boolean(token) &&
+      ((env.MUSE_API_TOKEN ? await passwordMatches(token, env.MUSE_API_TOKEN) : false) ||
+        (env.READONLY_API_TOKEN ? await passwordMatches(token, env.READONLY_API_TOKEN) : false));
+    if (!ok) {
       await recordLoginFailure(env, ip);
       return json({ error: 'unauthorized' }, { status: 401 });
     }
@@ -139,6 +131,59 @@ async function handleApi(req: Request, url: URL, env: Env, ctx: ExecutionContext
 
     const payload = await buildReadonlyDashboard(env, snap, { withQuotes, includeSensitive });
     return json(payload);
+  }
+
+  // Write endpoint: strictly requires MUSE_API_TOKEN (READONLY_API_TOKEN is rejected)
+  if (!env.MUSE_API_TOKEN) {
+    return json({ error: 'muse write api not configured' }, { status: 503 });
+  }
+  if (!token || !(await passwordMatches(token, env.MUSE_API_TOKEN))) {
+    await recordLoginFailure(env, ip);
+    return json({ error: 'unauthorized' }, { status: 401 });
+  }
+
+  const body = (await req.json().catch(() => ({}))) as {
+    edits?: ExternalEditInput[];
+    mutations?: Mutation[];
+  };
+  const { mutations, error } = normalizeExternalMutations(body);
+  if (error) {
+    return json({ error }, { status: 400 });
+  }
+  if (!mutations.length) {
+    return json({ results: [], server_time: Date.now() });
+  }
+
+  const res = await getBackend(env).mutate(mutations);
+  await refreshSnapshot(env).catch((e) => console.error('refresh after muse mutate failed', e));
+  return json(res);
+}
+
+async function handleApi(req: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const externalRes = await handleExternalApi(req, url, env, ctx);
+  if (externalRes) return externalRes;
+
+  const secure = url.protocol === 'https:';
+  const path = url.pathname;
+
+  if (req.method !== 'GET' && req.headers.get('X-LifeOS') !== '1') {
+    return json({ error: 'missing X-LifeOS header' }, { status: 403 });
+  }
+
+  if (path === '/api/login' && req.method === 'POST') {
+    const ip = req.headers.get('CF-Connecting-IP') || 'local';
+    if (await isRateLimited(env, ip)) return json({ error: '尝试次数过多，请 15 分钟后再试' }, { status: 429 });
+    const body = (await req.json().catch(() => ({}))) as { password?: string; device?: Device };
+    if (!(await passwordMatches(body.password || '', env.APP_PASSWORD))) {
+      await recordLoginFailure(env, ip);
+      return json({ error: '密码错误' }, { status: 401 });
+    }
+    const device: Device = body.device === 'work' ? 'work' : 'personal';
+    return json({ ok: true, device }, { headers: { 'Set-Cookie': await createSessionCookie(env, device, secure) } });
+  }
+
+  if (path === '/api/logout' && req.method === 'POST') {
+    return json({ ok: true }, { headers: { 'Set-Cookie': clearSessionCookie(secure) } });
   }
 
   const session = await readSession(req, env);

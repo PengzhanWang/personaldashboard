@@ -19,4 +19,6 @@ export interface Env {
   IBKR_FLEX_QUERY_ID?: string;
   /** Optional read-only API token for external agents/clients (wrangler secret). */
   READONLY_API_TOKEN?: string;
+  /** Optional read+write API token for Muse / external agents (wrangler secret). */
+  MUSE_API_TOKEN?: string;
 }

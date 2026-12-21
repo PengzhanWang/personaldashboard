@@ -1,6 +1,7 @@
 import type { Env } from './env';
 import { fetchQuotesWithCache, getUsdCnyRate } from './quotes';
 import {
+  TABLE_COLUMNS,
   inferCurrency,
   isLiveQuotedHolding,
   isValidAssetType,
@@ -8,8 +9,10 @@ import {
   parseCardLayout,
   parseCardLinks,
   type AssetType,
+  type Mutation,
   type QuoteItem,
   type Snapshot,
+  type TableName,
 } from '../shared/schema';
 
 function round2(n: number): number {
@@ -199,3 +202,99 @@ export async function buildReadonlyDashboard(
     boards,
   };
 }
+
+export interface ExternalEditInput {
+  table?: string;
+  op?: string;
+  id?: string;
+  row_id?: string;
+  base_version?: string;
+  fields?: Record<string, unknown>;
+  patch?: Record<string, unknown>;
+}
+
+const VALID_TABLES = new Set<TableName>(['Boards', 'Cards', 'Items', 'Holdings']);
+const BLOCKED_SYSTEM_FIELDS = new Set(['id', 'created_at', 'updated_at', 'updated_by', 'version', 'deleted']);
+
+function serializeFieldValue(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  return JSON.stringify(val);
+}
+
+/**
+ * Convert external AI/API edit payloads into validated internal Mutation[].
+ * Accepts either simplified `{ edits: [...] }` or standard `{ mutations: [...] }`.
+ */
+export function normalizeExternalMutations(body: {
+  edits?: ExternalEditInput[];
+  mutations?: Mutation[];
+}): { mutations: Mutation[]; error?: string } {
+  const rawList: ExternalEditInput[] = Array.isArray(body.edits)
+    ? body.edits
+    : Array.isArray(body.mutations)
+      ? body.mutations
+      : [];
+
+  if (!rawList.length) return { mutations: [] };
+  if (rawList.length > 50) {
+    return { mutations: [], error: 'too many edits in one request (max 50)' };
+  }
+
+  const now = Date.now();
+  const out: Mutation[] = [];
+
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    const table = String(item?.table || '').trim() as TableName;
+    if (!VALID_TABLES.has(table)) {
+      return { mutations: [], error: `invalid table at index ${i}: ${table || '(empty)'}` };
+    }
+
+    const op = item.op === 'delete' ? 'delete' : 'upsert';
+    const existingId = String(item.id || item.row_id || '').trim();
+    if (op === 'delete' && !existingId) {
+      return { mutations: [], error: `delete at index ${i} requires id` };
+    }
+
+    const isNew = !existingId;
+    const rowId = existingId || crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+    const rawFields = item.fields || item.patch || {};
+    const allowedCols = new Set(TABLE_COLUMNS[table]);
+    const patch: Record<string, string> = {};
+
+    for (const [k, v] of Object.entries(rawFields)) {
+      if (BLOCKED_SYSTEM_FIELDS.has(k)) continue;
+      if (!allowedCols.has(k)) continue;
+      patch[k] = serializeFieldValue(v);
+    }
+
+    if (op === 'upsert') {
+      if (isNew && table === 'Cards') {
+        if (!patch.layout_json) patch.layout_json = JSON.stringify({ x: 0, y: 0, w: 4, h: 2 });
+        if (!patch.finish) patch.finish = 'default';
+      }
+      if (isNew && table === 'Items' && !patch.type) {
+        patch.type = 'task';
+      }
+      if (Object.keys(patch).length === 0) {
+        return { mutations: [], error: `upsert at index ${i} has no valid fields` };
+      }
+    }
+
+    out.push({
+      mutation_id: `muse_${now}_${i}_${crypto.randomUUID().slice(0, 8)}`,
+      table,
+      row_id: rowId,
+      op,
+      base_version: String(item.base_version || '0'),
+      patch,
+      device: 'personal',
+      client_ts: now,
+    });
+  }
+
+  return { mutations: out };
+}
+
