@@ -17,4 +17,6 @@ export interface Env {
   IBKR_FLEX_TOKEN?: string;
   /** Optional IBKR Flex Query ID (wrangler secret or KV-configured). */
   IBKR_FLEX_QUERY_ID?: string;
+  /** Optional read-only API token for external agents/clients (wrangler secret). */
+  READONLY_API_TOKEN?: string;
 }

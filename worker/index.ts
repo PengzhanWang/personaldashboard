@@ -11,6 +11,7 @@ import {
 } from './auth';
 import { getBackend } from './backend';
 import { getIbkrStatus, saveIbkrConfig, syncIbkrHoldings } from './ibkr';
+import { buildReadonlyDashboard } from './readonly';
 import {
   fetchQuotesWithCache,
   getNavHistory,
@@ -99,6 +100,45 @@ async function handleApi(req: Request, url: URL, env: Env, ctx: ExecutionContext
 
   if (path === '/api/logout' && req.method === 'POST') {
     return json({ ok: true }, { headers: { 'Set-Cookie': clearSessionCookie(secure) } });
+  }
+
+  // External read-only API (Bearer token / X-API-Key), strictly GET-only
+  if (path === '/api/readonly/dashboard' && req.method === 'GET') {
+    if (!env.READONLY_API_TOKEN) {
+      return json({ error: 'readonly api not configured' }, { status: 503 });
+    }
+    const ip = req.headers.get('CF-Connecting-IP') || 'local';
+    if (await isRateLimited(env, ip)) {
+      return json({ error: 'rate limited' }, { status: 429 });
+    }
+    const authHeader = req.headers.get('Authorization') || '';
+    const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    const token = (bearerMatch?.[1] || req.headers.get('X-API-Key') || '').trim();
+    if (!token || !(await passwordMatches(token, env.READONLY_API_TOKEN))) {
+      await recordLoginFailure(env, ip);
+      return json({ error: 'unauthorized' }, { status: 401 });
+    }
+
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const withQuotes = url.searchParams.get('quotes') !== '0';
+    const includeSensitive = url.searchParams.get('include_sensitive') === '1';
+
+    let snap: Snapshot | null = null;
+    if (forceRefresh) {
+      snap = await refreshSnapshot(env);
+    } else {
+      const cached = await env.KV.getWithMetadata<{ generated_at: number }>(SNAPSHOT_KEY, 'text');
+      snap = cached.value ? (JSON.parse(cached.value) as Snapshot) : null;
+      const stale = !snap || Date.now() - snap.generated_at > FRESH_MS;
+      if (!snap) {
+        snap = await refreshSnapshot(env);
+      } else if (stale) {
+        ctx.waitUntil(refreshWithLock(env));
+      }
+    }
+
+    const payload = await buildReadonlyDashboard(env, snap, { withQuotes, includeSensitive });
+    return json(payload);
   }
 
   const session = await readSession(req, env);
